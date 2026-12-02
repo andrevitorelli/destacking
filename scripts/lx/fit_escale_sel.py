@@ -95,7 +95,7 @@ def weights(mp, xdata, p):
 # ── data ─────────────────────────────────────────────────────────────────────
 def load_real(subset):
     cat = Table.read(f"{D}/escale_des_sample.fits")
-    raw = Table.read(f"{D}/gas_mass_uniqueIDs_AME_r200.fits")
+    raw = Table.read(f"{D}/gas_mass_uniqueIDs_AME_r200_Rc_corrected.fits")   # fluxes by CID6722: identical to the Aug file
     row = {int(c): k for k, c in enumerate(raw["CID6722"])}
     ix = np.array([row[int(c)] for c in cat["CID"]])
     F, eF = np.asarray(raw["Flux0623"], float)[ix], np.asarray(raw["eFlux0623"], float)[ix]

@@ -1,10 +1,14 @@
 """Build the eSCALE x DES Y3 lensing sample for the Lx-M analysis (2026-10-21).
 
-Input: gas_mass_uniqueIDs_AME_r200.fits (eSCALE, Doubrawa et al. 2026, SCALE II) and the DES Y3
+Input: gas_mass_uniqueIDs_AME_r200_Rc_corrected.fits (eSCALE, Doubrawa et al. 2026, SCALE II; the catalogue to use from
+2026-12-02 on: same X-ray quantities, positions, z and flags as the August gas_mass_uniqueIDs_AME_r200.fits for its 3813
+X-ray sources, recomputed AME/FAE richnesses, 51 more low-z sources) and the DES Y3
 metacal source-count HEALPix map made by notebooks/lx_splus_erosita_exploration.ipynb.
 
 Selection (agreed with the user 2026-10-21):
-  * one row per S-PLUS cluster (ClusterID_1): the row with the smallest eLx/Lx (tile duplicates);
+  * one row per S-PLUS cluster (ClusterID): the row with the smallest eLx/Lx.  Duplicates (550 rows) are mostly the same
+    X-ray source detected in two overlapping eRASS1 tiles (513 pairs: < 60", same flux, different tiles); 37 pairs are
+    different X-ray sources (1-3 Mpc apart) matched to the same group, of which only one is kept;
   * 0.08 < z_splus < 0.25 (the SCALE II range; excludes the Horologium-Reticulum region);
   * X-ray peak inside the DES Y3 footprint, with >= 80% of a 3 Mpc disc covered by source pixels;
   * drop eRASS1 tiles 071150, 042144, 038132 (optical-X-ray offsets of order a degree) and any
@@ -13,7 +17,7 @@ Centre for lensing: the X-ray peak (RA_peak, DEC_peak).  Redshift: z_splus.
 Cosmology: flat LCDM H0=70, Om0=0.3 (the catalogue's).
 
 Output columns: ID, RA, DEC (X-ray peak), Z, LX, LX_ERR, LX_EZ (Lx / E(z)), EZ, M200C_CAT (Leauthaud+10,
-reference only), RA_OPT, DEC_OPT, OFFSET_MPC, LAMBDA_AME (R_amec-20), P80, P90, P95, CID.
+reference only), RA_OPT, DEC_OPT, OFFSET_MPC, LAMBDA_AME (R_ame_20), P80, P90, P95, CID.
 usage: python build_escale_sample.py [out.fits]
 """
 import os, sys
@@ -24,16 +28,16 @@ from astropy.coordinates import SkyCoord
 import astropy.units as u
 
 D = os.path.expanduser("~/destacking_data/lx_splus_erosita_des")
-CAT = f"{D}/gas_mass_uniqueIDs_AME_r200.fits"
+CAT = f"{D}/gas_mass_uniqueIDs_AME_r200_Rc_corrected.fits"   # the catalogue to use (user, 2026-12-02)
 SRC_MAP = f"{D}/des_metacal_counts_nside512.npz"
-OUT = sys.argv[1] if len(sys.argv) > 1 else f"{D}/escale_des_sample.fits"
+OUT = sys.argv[1] if len(sys.argv) > 1 else f"{D}/escale_des_sample_rc.fits"   # not escale_des_sample.fits: that is the measured 1556 sample
 COSMO = FlatLambdaCDM(H0=70, Om0=0.3)
 BAD_TILES = (71150, 42144, 38132)
 Z_MIN, Z_MAX, OFF_MAX, R_CHECK, MIN_COVER = 0.08, 0.25, 2.0, 3.0, 0.8
 
 cat = Table.read(CAT)
-order = np.lexsort((np.asarray(cat["eLx"] / cat["Lx"]), np.asarray(cat["ClusterID_1"])))
-_, first = np.unique(np.asarray(cat["ClusterID_1"])[order], return_index=True)
+order = np.lexsort((np.asarray(cat["eLx"] / cat["Lx"]), np.asarray(cat["ClusterID"])))
+_, first = np.unique(np.asarray(cat["ClusterID"])[order], return_index=True)
 cl = cat[order[first]]
 log = [f"rows {len(cat)} -> unique S-PLUS clusters {len(cl)}"]
 
@@ -62,7 +66,7 @@ s = cl[keep]
 zs = z[keep]
 Ez = COSMO.efunc(zs)
 out = Table()
-out["ID"] = np.asarray(s["ClusterID_1"], np.int64)
+out["ID"] = np.asarray(s["ClusterID"], np.int64)
 out["CID"] = np.asarray(s["CID6722"], np.int64)
 out["RA"], out["DEC"] = np.asarray(s["RA_peak"], float), np.asarray(s["DEC_peak"], float)
 out["RA_OPT"], out["DEC_OPT"] = np.asarray(s["RA"], float), np.asarray(s["DEC"], float)
@@ -73,7 +77,7 @@ out["LX_ERR"] = np.asarray(s["eLx"], float)
 out["LX_EZ"] = out["LX"] / Ez
 out["M200C_CAT"] = np.asarray(s["M200c"], float)
 out["OFFSET_MPC"] = off[keep]
-out["LAMBDA_AME"] = np.asarray(s["R_amec-20"], float)
+out["LAMBDA_AME"] = np.asarray(s["R_ame_20"], float)
 for c in ("p80", "p90", "p95"):
     out[c.upper()] = ~np.asarray(s[c].mask) if hasattr(s[c], "mask") else np.ones(len(s), bool)
 out.meta["COSMO"] = "FlatLambdaCDM H0=70 Om0=0.3"
