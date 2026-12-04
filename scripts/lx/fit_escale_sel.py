@@ -37,6 +37,7 @@ M = os.environ.get("ESCALE_MEAS", f"{D}/y6/fitready")       # DES Y6 (2026-12-04
 RND = os.environ.get("ESCALE_RANDOMS", f"{D}/randoms_y6")
 SAMPLE = os.environ.get("ESCALE_SAMPLE", f"{D}/y6/fitready/sample.fits")
 OUT = os.environ.get("ESCALE_FIT_OUT", f"{D}/fits_sel_y6")
+BINLIK = {"mode": "sh"}
 PIV = lx.Pivots(43.26, 14.1, 0.18)
 GRID = np.linspace(11.8, 15.8, 61)
 SOFF = np.linspace(0.01, 1.0, 34)
@@ -336,7 +337,10 @@ class Joint:
         self.x = data["x"]; j = data["joint"]
         self.d, self.v, self.n, self.fl = j["d"], j["v"], j["n"], j["fl"]
         self.ok = np.isfinite(self.d) & np.isfinite(self.v) & (self.v > 0)
-        self.sh = self.ok & ~self.fl & (self.n >= 2); self.ga = self.ok & ~self.sh
+        self.sh = self.ok & ~self.fl & (self.n >= 2)
+        if BINLIK["mode"] == "gauss":      # diagnostic (2026-12-04): Gaussian in every bin instead of Sellentin-Heavens
+            self.sh = np.zeros_like(self.sh)
+        self.ga = self.ok & ~self.sh
         self.d0 = np.where(self.ok, self.d, 0.0); self.v0 = np.where(self.ok, self.v, 1.0)
         self.det = selection == "det"
         self.R, self.two_halo = j["R"], data.get("two_halo", True)
@@ -627,6 +631,8 @@ if __name__ == "__main__":
     ap.add_argument("--chance-mis", action="store_true", help="forward dilution: chance profile miscentred like genuine clusters")
     ap.add_argument("--stacks", default="", help="stack layout tag (measurement/subset_<subset>_<TAG>, from build_escale_stacks.py --out-tag)")
     ap.add_argument("--min-n", type=int, default=50, help="forward: smallest stack used")
+    ap.add_argument("--bin-lik", default="sh", choices=["sh", "gauss"],
+                    help="joint: per-bin likelihood of the non-floored bins, Sellentin-Heavens (default) or Gaussian (diagnostic)")
     ap.add_argument("--gauss-prior", nargs="*", default=[], metavar="NAME=MU,SIGMA",
                     help="Gaussian prior instead of the flat one, e.g. gamma=0,0.79 (Pederneiras+25)")
     ap.add_argument("--fix", nargs="*", default=[], metavar="NAME=VALUE", help="fix parameters (diagnostics)")
@@ -640,6 +646,7 @@ if __name__ == "__main__":
         OPT["lam_min"] = a.lam_min
     FIX.update({k: float(v) for k, v in (x.split("=") for x in a.fix)})
     STACKS.update(tag=a.stacks, min_n=a.min_n)
+    BINLIK["mode"] = a.bin_lik
     GP = {}
     for x in a.gauss_prior:
         k, v = x.split("="); mu, sg = map(float, v.split(","))
@@ -654,7 +661,7 @@ if __name__ == "__main__":
     tag = (f"{a.mode}_{a.selection}_{a.subset}" + (f"_inj{a.inject[0]}s{a.inject[1]}" + ("hB" if a.template_half == "A" else "") if a.inject else "")
            + (f"_cont{a.contam}" + ("A" if a.template_half == "A" else "") + ("pop" if a.chance == "population" else "") + ("qlx" if a.q_lx else "") + (f"q{a.q_flat:g}" if a.q_flat is not None else "") + ("mis" if a.chance_mis else "")
               if a.contam != "none" else "") + "".join(f"_fix{k}{v:g}" for k, v in sorted(FIX.items())) + "".join(f"_gp{k}{m:g}_{g:g}" for k, (m, g) in sorted(GP.items())) + (f"_st{a.stacks}" if a.stacks else "")
-           + (f"_minn{a.min_n}" if a.min_n != 50 else "") + (f"_{a.tag}" if a.tag else ""))
+           + (f"_minn{a.min_n}" if a.min_n != 50 else "") + ("_gaussbins" if a.bin_lik == "gauss" else "") + (f"_{a.tag}" if a.tag else ""))
     if a.boot:
         if a.mode != "joint":
             raise SystemExit("--boot is for the joint fit")
