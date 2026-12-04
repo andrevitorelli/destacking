@@ -1,9 +1,9 @@
 """DES Y6 cluster lensing measurement: probability-weighted sources, random points, sheared-catalogue sums (2026-12-04).
 
-Lenses: the clusters of a sample FITS (ID, RA, DEC, Z) plus N_RAND random points per cluster, drawn uniformly inside
-the Y6 joint mask (evaluated at positions, y6mask.py) within the cluster's NSIDE-8 HEALPix cell (so the randoms follow the local footprint and depth) and
-given the cluster's redshift (so they follow the redshift distribution).  Every lens gets the joint-mask coverage
-fraction of a 3 Mpc disc (cut at analysis time, >= 0.8 as before).
+Lenses: the clusters of a sample FITS (ID, RA, DEC, Z) plus N_RAND random points per cluster, drawn uniformly over
+the Y6 footprint (nside-512 occupancy, y6_footprint.py: the clusters' own definition, so masked holes on cluster
+centres are matched) within the cluster's NSIDE-8 HEALPix cell (local footprint and depth) and given the cluster's
+redshift; randoms pass the clusters' coverage cut (>= 80% of a 3 Mpc disc).  Every lens records that coverage.
 
 Sources (build_sources.py tables), for each lens within RMAX = 5.3 Mpc:
   * Gaussian G(z) from (DNF_Z, DNF_ZSIGMA); effective inverse critical density
@@ -37,6 +37,8 @@ from astropy.table import Table
 from scipy.interpolate import RegularGridInterpolator
 
 import xlensing.data as xd
+
+trapz = getattr(np, "trapezoid", None) or np.trapz      # numpy 2 removed np.trapz
 
 PROD = "/scratch/andrezvitorelli/data/des_y6_products"
 NSIDE = 64
@@ -79,7 +81,7 @@ def inv_table(zl, zmin):
     T = np.empty((len(MU), len(LSG)))
     for j, ls in enumerate(LSG):
         sg = np.exp(ls); p = np.exp(-0.5 * ((ZQ[None, :] - MU[:, None]) / sg) ** 2)
-        T[:, j] = np.trapz(p * s[None, :], ZQ, axis=1) / np.maximum(np.trapz(p, ZQ, axis=1), 1e-300)
+        T[:, j] = trapz(p * s[None, :], ZQ, axis=1) / np.maximum(trapz(p, ZQ, axis=1), 1e-300)
     return RegularGridInterpolator((MU, LSG), T, bounds_error=False, fill_value=None)
 
 
@@ -143,12 +145,11 @@ def main():
     if a.first:
         cat = cat[:a.first]
     nc = len(cat)
-    # --- lenses: clusters + randoms (Y6 joint mask evaluated at positions: y6mask.py)
+    # --- lenses: clusters + randoms (Y6 footprint: y6_footprint.py)
     import sys as _sys
     _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from y6mask import Y6Mask
     import y6_footprint
-    G["foot"] = y6_footprint; G["mask"] = Y6Mask(); rng = np.random.default_rng(20261204)
+    G["foot"] = y6_footprint; rng = np.random.default_rng(20261204)
     print(f"mask loaded [{time.time() - t0:.0f}s]", flush=True)
     L = dict(type=[], parent=[], id=[], ra=[], dec=[], z=[], cov=[])
     for k in range(nc):
@@ -156,7 +157,7 @@ def main():
         L["type"].append(0); L["parent"].append(k); L["id"].append(int(cat["ID"][k])); L["ra"].append(ra); L["dec"].append(dec); L["z"].append(z)
         L["cov"].append(coverage(ra, dec, z, rng))
         c8 = hp.ang2pix(8, ra, dec, lonlat=True, nest=True)
-        rr, dd = G["mask"].randoms_in_cell(c8, 8, 3 * a.nrand, rng); got = 0
+        rr, dd = y6_footprint.randoms_in_cell(c8, 8, 3 * a.nrand, rng); got = 0
         for x, y in zip(rr, dd):
             cv = coverage(x, y, z, rng)
             if cv >= 0.8:

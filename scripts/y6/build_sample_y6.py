@@ -4,8 +4,8 @@ Input: gas_mass_uniqueIDs_AME_r200_Rc_corrected.fits (the catalogue to use).  Cu
   * one row per S-PLUS group (ClusterID): the row with the smallest eLx/Lx (duplicates are mostly the same X-ray source
     detected in two overlapping eRASS1 tiles; 37 pairs are different X-ray sources on one group, only one kept);
   * 0.08 < z_splus < 0.25;
-  * X-ray peak inside the DES Y6 joint mask and >= 80% of a 3 Mpc disc inside it (y6_footprint.py: nside-4096
-    coverage-fraction map of the joint mask, the same cut as the random points and the eSCALE randoms pool);
+  * X-ray peak inside the DES Y6 joint mask and >= 80% of a 3 Mpc disc inside it (y6_footprint.py: nside-512
+    occupancy of the joint mask, i.e. inside the survey edges, the same cut as the random points and the eSCALE randoms pool);
   * not in the eRASS1 tiles 071150, 042144, 038132 (~1 deg optical-X-ray offsets for nearly every match);
   * S-PLUS-X-ray offset <= 2 Mpc.
 Output: escale_y6_sample.fits (columns as escale_des_sample.fits + COVER_Y6).  Cosmology flat LCDM 70/0.3.
@@ -53,7 +53,7 @@ out["M200C_CAT"] = np.asarray(s["M200c"], float); out["OFFSET_MPC"] = off[keep];
 for c in ("p80", "p90", "p95"):
     out[c.upper()] = ~np.asarray(s[c].mask) if hasattr(s[c], "mask") else np.ones(len(s), bool)
 out["COVER_Y6"] = cover[keep]
-out.meta["COSMO"] = "FlatLambdaCDM H0=70 Om0=0.3"; out.meta["CENTRE"] = "X-ray peak"; out.meta["FOOTPRINT"] = "DES Y6 joint mask (2024-06-04)"
+out.meta["COSMO"] = "FlatLambdaCDM H0=70 Om0=0.3"; out.meta["CENTRE"] = "X-ray peak"; out.meta["FOOTMASK"] = "DES Y6 joint mask (2024-06-04)"
 out.write(OUT, overwrite=True)
 log.append(f"wrote {len(out)} clusters to {OUT}; p95 {int(out['P95'].sum())}, p90 {int(out['P90'].sum())}, p80 {int(out['P80'].sum())}")
 print("\n".join(log))
