@@ -1,7 +1,7 @@
 """gamma prior vs posterior for the archival DES Y3 fits (2026-12-04): rows joint / forward-modelled stacks, columns
 p95 / p90 / full; selection AB, lambda_min = 5 (opt2lmin5).  Flat prior U(-15, 15) in all panels; the p95 panels also
 show the Gaussian-prior runs (N(0, 0.79), Pederneiras+25 eRASS1).
-usage: python plot_gamma_prior_posterior.py [FITDIR] [OUT.png]
+usage: python plot_gamma_prior_posterior.py [FITDIR] [OUT.png] [LABEL]   (LABEL default "DES Y3 (archival)"; e.g. "DES Y6")
 """
 import os
 import sys
@@ -12,6 +12,7 @@ from scipy import stats
 
 D = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/destacking_data/lx_splus_erosita_des/fits_sel")
 OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser("~/destacking_data/lx_splus_erosita_des/plots/gamma_prior_posterior_y3.png")
+LABEL = sys.argv[3] if len(sys.argv) > 3 else "DES Y3 (archival)"
 BLUE, ORANGE, INK, INK2 = "#257de0", "#f47230", "#1f1f1f", "#6b6b6b"
 X = np.linspace(-15, 15, 1201)
 
@@ -42,7 +43,7 @@ for r, mode in enumerate(("joint", "forward")):
         if c == 0:
             a.set_ylabel("probability density")
 fig.supxlabel("γ  (evolution beyond self-similar: L_X ∝ [(1+z)/1.18]^γ at fixed M E(z))", fontsize=10, color=INK)
-fig.suptitle("DES Y3 (archival): γ prior vs posterior — selection AB, λ_min = 5", fontsize=11, color=INK)
+fig.suptitle(f"{LABEL}: γ prior vs posterior — selection AB, λ_min = 5", fontsize=11, color=INK)
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 fig.savefig(OUT, dpi=150)
 print("wrote", OUT)
