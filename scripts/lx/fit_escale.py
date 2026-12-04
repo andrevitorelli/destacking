@@ -29,7 +29,8 @@ import xlensing.model as xm
 from nautilus import Prior, Sampler
 
 D = os.path.expanduser("~/destacking_data/lx_splus_erosita_des")
-M = f"{D}/measurement"
+M = os.environ.get("ESCALE_MEAS", f"{D}/measurement")       # Y6: <measurement>/<tag>/fitready (2026-12-04)
+SAMPLE = os.environ.get("ESCALE_SAMPLE", f"{D}/escale_des_sample.fits")
 OUT = f"{D}/fits"
 PIV = lx.Pivots(43.26, 14.1, 0.18)
 NAMES = ["alpha", "beta", "gamma", "f_mis", "sigma_off"]
@@ -39,7 +40,7 @@ NPOOL = int(os.environ.get("NPOOL", "15"))
 
 
 def load_sample():
-    cat = Table.read(f"{D}/escale_des_sample.fits")
+    cat = Table.read(SAMPLE)
     a = np.load(f"{M}/joint6.npz")
     assert np.all(a["ids"] == np.asarray(cat["ID"]))
     return cat, a

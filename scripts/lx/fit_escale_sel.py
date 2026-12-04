@@ -33,8 +33,9 @@ from destacking.model import _nfw_components
 from destacking.selection import Population, Relation, ObservableModel, Stage, Selection, MassPrior, erf_completeness
 
 D = os.path.expanduser("~/destacking_data/lx_splus_erosita_des")
-M = f"{D}/measurement"
-OUT = f"{D}/fits_sel"
+M = os.environ.get("ESCALE_MEAS", f"{D}/measurement")       # Y6: <measurement>/<tag>/fitready (2026-12-04)
+SAMPLE = os.environ.get("ESCALE_SAMPLE", f"{D}/escale_des_sample.fits")
+OUT = os.environ.get("ESCALE_FIT_OUT", f"{D}/fits_sel")
 PIV = lx.Pivots(43.26, 14.1, 0.18)
 GRID = np.linspace(11.8, 15.8, 61)
 SOFF = np.linspace(0.01, 1.0, 34)
@@ -94,7 +95,7 @@ def weights(mp, xdata, p):
 
 # ── data ─────────────────────────────────────────────────────────────────────
 def load_real(subset):
-    cat = Table.read(f"{D}/escale_des_sample.fits")
+    cat = Table.read(SAMPLE)
     raw = Table.read(f"{D}/gas_mass_uniqueIDs_AME_r200_Rc_corrected.fits")   # fluxes by CID6722: identical to the Aug file
     row = {int(c): k for k, c in enumerate(raw["CID6722"])}
     ix = np.array([row[int(c)] for c in cat["CID"]])
@@ -119,7 +120,7 @@ def load_real(subset):
         stacks = [dict(name=nm, d=np.asarray(s["sigmas"], float), C=np.asarray(s["sigmas_cov"], float), n=s["n_stacked"],
                        rows=np.array([idrow[int(i)] for i in s["ids"]])) for nm, s in sorted(st["stacks"].items())]
         K16, R16 = W["K"], st["radii"]
-        if subset == "all":
+        if subset == "all" and "ESCALE_MEAS" not in os.environ:      # archival Y3 stack fits; Y6 computes its own below
             ts = json.load(open(f"{D}/fits/twostep.json"))["stacks"]
         else:     # per-stack single-halo fits of the subset's stacks (two-step first step), cached
             cache = f"{sd}/stack_fits.json"
@@ -529,7 +530,7 @@ def load_injected(base, n_add, seed):
     pool = Table.read(f"{D}/randoms/escale_random_pool.fits")
     a = np.load(f"{D}/randoms/measurement/joint6.npz")
     assert np.all(a["ids"] == np.asarray(pool["ID"]))
-    base_cid = set(np.asarray(Table.read(f"{D}/escale_des_sample.fits")["CID"])[data["keep"]].astype(int))
+    base_cid = set(np.asarray(Table.read(SAMPLE)["CID"])[data["keep"]].astype(int))
     avail = np.flatnonzero(~np.isin(np.asarray(pool["CID"]).astype(int), list(base_cid)))
     if CONTAM["template_half"] == "A":     # validation: template from half A, inject only from half B
         avail = avail[np.asarray(pool["CID"])[avail] % 2 == 1]
