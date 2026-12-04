@@ -49,6 +49,8 @@ OUT = os.environ.get("ESCALE_FIT_OUT", f"{D}/fits_sel_y6")
 BINLIK = {"mode": "sh"}
 COV = {"mode": "diag"}     # --cov: diag (galaxy bootstrap only), lss (+ B L(z) B, step A), lssint (+ Gruen+15 intrinsic terms, step D)
 LSS_MODEL = os.environ.get("ESCALE_LSS", f"{D}/y6/lss_cov/lss_cov_model.json")
+DZR = os.environ.get("ESCALE_DZR", f"{D}/y6/dz_response.npz")   # dz_response.py: d ln DS_meas / d dz per cluster and bin
+NUIS = {"on": False}       # --nuisance: shear calibration m and common source-redshift shift dz (joint)
 INTR = os.environ.get("ESCALE_INTR", f"{D}/y6/intrinsic_cov/intrinsic_tables.npz")   # intrinsic_cov_tables.py (step D)
 PIV = lx.Pivots(43.26, 14.1, 0.18)
 GRID = np.linspace(11.8, 15.8, 61)
@@ -72,6 +74,9 @@ PRI = {"alpha": stats.uniform(-2, 4), "beta": stats.uniform(0.3, 2.7), "gamma": 
        "q95": stats.uniform(0, 1), "q90": stats.uniform(0, 1), "q80": stats.uniform(0, 1), "q0": stats.uniform(0, 1),
        # step D amplitudes (Gruen+15: c_corr = 5.0 +- 0.3, c_ell = 3.7 +- 0.3 for kappa, z = 0.25, M200m >~ 1e14/h); widened
        # to ~40% for the transfer to Delta Sigma, 200c and our masses; truncated at 0
+       # calibration nuisances (2026-12-04, PROPOSED priors): m from DES Y6 metadetect, (3.4 +- 6.1) x 10^-3 at 3 sigma
+       # (Yamamoto+25, arXiv:2501.05665), the 3-sigma width taken as 1 sigma; dz: DES Y6 has no DNF calibration, our choice
+       "m_shear": stats.norm(0.0034, 0.0061), "dz_src": stats.norm(0.0, 0.02),
        "c_corr": stats.truncnorm(-5.0 / 2.0, 15.0 / 2.0, loc=5.0, scale=2.0), "c_ell": stats.truncnorm(-3.7 / 1.5, 16.3 / 1.5, loc=3.7, scale=1.5)}
 NPOOL = int(os.environ.get("NPOOL", "15"))
 FIX = {}     # --fix NAME=VALUE (2026-11-26 diagnostics)
@@ -129,6 +134,9 @@ def load_real(subset):
                  n=a["n_k"].astype(float), fl=a["floored"], R=a["radii"])
     if COV["mode"] in ("lss", "lssint"):
         joint["B"] = b["boost6"]
+    if NUIS["on"]:
+        dr = np.load(DZR); assert np.all(dr["ids"] == a["ids"])
+        joint["rdz"] = np.nan_to_num(dr["r"])
     if COV["mode"] == "lssint":
         it = np.load(INTR)
         assert np.all(it["ids"] == a["ids"]) and np.allclose(it["radii"], a["radii"]) and np.allclose(it["grid"], GRID)
@@ -413,6 +421,7 @@ class Joint:
             self.cen, self.mis, self.th = profile_tables(self.x["z"], j["R"], self.two_halo)
             self.mp = make_prior(selection)
         self.N = len(self.x["z"])
+        self.rdz = j.get("rdz") if NUIS["on"] else None
         self.contam = CONTAM["mode"] != "none" and not self.det
         if self.contam:
             llx = self.x["logLx_obs"] - np.log10(lx.efunc(self.x["z"])) - 43.2
@@ -470,6 +479,8 @@ class Joint:
         else:
             w = weights(self.mp, self.x, p)
             ds = (1 - p["f_mis"]) * self.cen + p["f_mis"] * mis_at(self.mis, p["sigma_off"]) + self.th     # (N,K,B)
+        if self.rdz is not None:   # measured = (1 + m)(1 + r dz) x true
+            ds = ds * ((1 + p["m_shear"]) * (1 + self.rdz * p["dz_src"]))[:, None, :]
         if self.intr:
             r = (self.d0[:, None, :] - ds) * self.ok[:, None, :]                                         # unmeasured bins: zero residual
             C = self.Cb + self.Ic + p["c_ell"] * self.Ie + p["c_corr"] * self.bT                          # (N,K,B,B)
@@ -644,6 +655,8 @@ def run(mode, selection, data, tag, timeout=None):
     names = ["alpha", "beta", "gamma"] + (["sig_int"] if selection != "det" else []) + (["f_mis", "sigma_off"] if mode != "twostep" else [])
     if mode == "joint" and COV["mode"] == "lssint":
         names += ["c_corr", "c_ell"]
+    if mode == "joint" and NUIS["on"]:
+        names += ["m_shear", "dz_src"]
     if mode == "joint" and CONTAM["mode"] == "free":
         tiers = set(np.asarray(data["x"]["tier"]).tolist())
         names += [f"q{t}" for t in (95, 90, 80, 0) if t in tiers]
@@ -657,7 +670,7 @@ def run(mode, selection, data, tag, timeout=None):
     pr = Prior()
     for n in names:
         pr.add_parameter(n, dist=PRI[n])
-    p0 = dict(alpha=0.3, beta=1.1, gamma=0.0, sig_int=0.2, f_mis=0.4, sigma_off=0.2, c_corr=5.0, c_ell=3.7)
+    p0 = dict(alpha=0.3, beta=1.1, gamma=0.0, sig_int=0.2, f_mis=0.4, sigma_off=0.2, c_corr=5.0, c_ell=3.7, m_shear=0.0, dz_src=0.0)
     if mode == "twostep" and selection == "det":
         return
     t = time.time(); [L.loglike(p0) for _ in range(3)]
@@ -707,6 +720,7 @@ if __name__ == "__main__":
     ap.add_argument("--chance-mis", action="store_true", help="forward dilution: chance profile miscentred like genuine clusters")
     ap.add_argument("--stacks", default="", help="stack layout tag (measurement/subset_<subset>_<TAG>, from build_escale_stacks.py --out-tag)")
     ap.add_argument("--min-n", type=int, default=50, help="forward: smallest stack used")
+    ap.add_argument("--nuisance", action="store_true", help="free shear calibration m and source-redshift shift dz (joint)")
     ap.add_argument("--cov", default="diag", choices=["diag", "lss", "lssint"], help="joint covariance: galaxy bootstrap only, + B L(z) B (step A), + Gruen+15 intrinsic (step D)")
     ap.add_argument("--bin-lik", default="sh", choices=["sh", "gauss"],
                     help="joint: per-bin likelihood of the non-floored bins, Sellentin-Heavens (default) or Gaussian (diagnostic)")
@@ -725,6 +739,9 @@ if __name__ == "__main__":
     STACKS.update(tag=a.stacks, min_n=a.min_n)
     BINLIK["mode"] = a.bin_lik
     COV["mode"] = a.cov
+    NUIS["on"] = a.nuisance
+    if a.nuisance and (a.mode != "joint" or a.data or a.inject):
+        raise SystemExit("--nuisance: joint fit of the real data only")
     if a.cov != "diag" and (a.mode != "joint" or a.data or a.inject):
         raise SystemExit("--cov lss: joint fit of the real data only")
     GP = {}
@@ -741,7 +758,7 @@ if __name__ == "__main__":
     tag = (f"{a.mode}_{a.selection}_{a.subset}" + (f"_inj{a.inject[0]}s{a.inject[1]}" + ("hB" if a.template_half == "A" else "") if a.inject else "")
            + (f"_cont{a.contam}" + ("A" if a.template_half == "A" else "") + ("pop" if a.chance == "population" else "") + ("qlx" if a.q_lx else "") + (f"q{a.q_flat:g}" if a.q_flat is not None else "") + ("mis" if a.chance_mis else "")
               if a.contam != "none" else "") + "".join(f"_fix{k}{v:g}" for k, v in sorted(FIX.items())) + "".join(f"_gp{k}{m:g}_{g:g}" for k, (m, g) in sorted(GP.items())) + (f"_st{a.stacks}" if a.stacks else "")
-           + (f"_minn{a.min_n}" if a.min_n != 50 else "") + ("_gaussbins" if a.bin_lik == "gauss" and a.cov == "diag" else "") + (f"_{a.cov}" if a.cov != "diag" else "") + (f"_{a.tag}" if a.tag else ""))
+           + (f"_minn{a.min_n}" if a.min_n != 50 else "") + ("_gaussbins" if a.bin_lik == "gauss" and a.cov == "diag" else "") + (f"_{a.cov}" if a.cov != "diag" else "") + ("_nuis" if a.nuisance else "") + (f"_{a.tag}" if a.tag else ""))
     if a.boot:
         if a.mode != "joint":
             raise SystemExit("--boot is for the joint fit")
