@@ -47,8 +47,9 @@ RND = os.environ.get("ESCALE_RANDOMS", f"{D}/randoms_y6")
 SAMPLE = os.environ.get("ESCALE_SAMPLE", f"{D}/y6/fitready/sample.fits")
 OUT = os.environ.get("ESCALE_FIT_OUT", f"{D}/fits_sel_y6")
 BINLIK = {"mode": "sh"}
-COV = {"mode": "diag"}     # --cov: diag (galaxy bootstrap only) or lss (+ B L(z) B, step A)
+COV = {"mode": "diag"}     # --cov: diag (galaxy bootstrap only), lss (+ B L(z) B, step A), lssint (+ Gruen+15 intrinsic terms, step D)
 LSS_MODEL = os.environ.get("ESCALE_LSS", f"{D}/y6/lss_cov/lss_cov_model.json")
+INTR = os.environ.get("ESCALE_INTR", f"{D}/y6/intrinsic_cov/intrinsic_tables.npz")   # intrinsic_cov_tables.py (step D)
 PIV = lx.Pivots(43.26, 14.1, 0.18)
 GRID = np.linspace(11.8, 15.8, 61)
 SOFF = np.linspace(0.01, 1.0, 34)
@@ -68,7 +69,10 @@ OPT = dict(version=2, lam0=np.log10(11.51) + 0.006, logM_piv=np.log10(1.53e14), 
 # i.e. completeness goes to zero below a minimum richness (SCALE II matching needs sum P_mem >~ 2-5).
 PRI = {"alpha": stats.uniform(-2, 4), "beta": stats.uniform(0.3, 2.7), "gamma": stats.uniform(-15, 30),
        "sig_int": stats.uniform(0.02, 0.98), "f_mis": stats.uniform(0, 1), "sigma_off": stats.uniform(0.01, 0.99),
-       "q95": stats.uniform(0, 1), "q90": stats.uniform(0, 1), "q80": stats.uniform(0, 1), "q0": stats.uniform(0, 1)}
+       "q95": stats.uniform(0, 1), "q90": stats.uniform(0, 1), "q80": stats.uniform(0, 1), "q0": stats.uniform(0, 1),
+       # step D amplitudes (Gruen+15: c_corr = 5.0 +- 0.3, c_ell = 3.7 +- 0.3 for kappa, z = 0.25, M200m >~ 1e14/h); widened
+       # to ~40% for the transfer to Delta Sigma, 200c and our masses; truncated at 0
+       "c_corr": stats.truncnorm(-5.0 / 2.0, 15.0 / 2.0, loc=5.0, scale=2.0), "c_ell": stats.truncnorm(-3.7 / 1.5, 16.3 / 1.5, loc=3.7, scale=1.5)}
 NPOOL = int(os.environ.get("NPOOL", "15"))
 FIX = {}     # --fix NAME=VALUE (2026-11-26 diagnostics)
 STACKS = dict(tag="", min_n=50)     # --stacks TAG: measurement/subset_<subset>_<TAG>; --min-n: smallest stack used (forward)
@@ -123,8 +127,12 @@ def load_real(subset):
              "flux_conv": np.asarray(cat["LX"], float) / F, "logLx_obs": np.log10(np.asarray(cat["LX"], float))}
     joint = dict(d=a["data_vectors"] * b["boost6"], v=np.array([np.diag(c) for c in a["cov_matrices"]]) * b["boost6"] ** 2,
                  n=a["n_k"].astype(float), fl=a["floored"], R=a["radii"])
-    if COV["mode"] == "lss":
+    if COV["mode"] in ("lss", "lssint"):
         joint["B"] = b["boost6"]
+    if COV["mode"] == "lssint":
+        it = np.load(INTR)
+        assert np.all(it["ids"] == a["ids"]) and np.allclose(it["radii"], a["radii"]) and np.allclose(it["grid"], GRID)
+        joint.update(Iconc=it["C_conc"].astype(float), Iell=it["C_ell"].astype(float), Tcorr=it["T_corr"], bias=it["bias"])
     sd = (M if subset == "all" else f"{M}/subset_{subset}") + (f"_{STACKS['tag']}" if STACKS["tag"] else "")
     stacks, K16, R16 = None, None, None
     if os.path.exists(f"{sd}/stacks.pkl"):
@@ -366,7 +374,7 @@ class Joint:
             self.sh = np.zeros_like(self.sh)
         self.ga = self.ok & ~self.sh
         self.d0 = np.where(self.ok, self.d, 0.0); self.v0 = np.where(self.ok, self.v, 1.0)
-        self.lss = COV["mode"] == "lss"
+        self.lss = COV["mode"] in ("lss", "lssint"); self.intr = COV["mode"] == "lssint"
         from scipy.special import gammaln
         if self.lss:       # step A: full Gaussian per cluster, C_c = diag(v_c) + B_c L(z_c) B_c on the measured bins
             if CONTAM["mode"] != "none" or selection == "det":
@@ -381,6 +389,16 @@ class Joint:
                 self.Ci[c][np.ix_(m, m)] = np.linalg.inv(Cs)
                 self.lnorm -= 0.5 * np.linalg.slogdet(2 * np.pi * Cs)[1]
             Ld = np.diagonal(C, axis1=1, axis2=2) - self.v0
+            if self.intr:  # step D: + C_conc + c_ell C_ell + c_corr b(M_k) T_corr, mass-dependent, normalisation per grid point
+                okm = (self.ok[:, :, None] & self.ok[:, None, :]).astype(float)
+                Cb = C * okm; ix = np.arange(C.shape[1]); Cb[:, ix, ix] = np.where(self.ok, Cb[:, ix, ix], 1.0)   # unmeasured bins: unit, uncoupled
+                self.Cb = Cb[:, None]
+                self.Ic = j["Iconc"] * okm[:, None]; self.Ie = j["Iell"] * okm[:, None]
+                self.bT = j["bias"][:, :, None, None] * (j["Tcorr"] * okm)[:, None]
+                self.lnorm = -0.5 * np.log(2 * np.pi) * float(self.ok.sum())
+                fr = lambda I: np.round(np.nanmedian(np.where(self.ok, np.diagonal(I, axis1=-2, axis2=-1).mean(1) / self.v0, np.nan), 0), 3)
+                print(f"--cov lssint: {INTR}; median intrinsic variance / shape noise per bin (mass-grid mean): C_conc {fr(self.Ic)}, "
+                      f"C_ell {fr(self.Ie)}, b T_corr {fr(self.bT)} (before c_ell, c_corr)", flush=True)
             print(f"--cov lss: L from {LSS_MODEL}; median fraction of the variance from L per bin "
                   f"{np.round(np.nanmedian(np.where(self.ok, Ld / (Ld + self.v0), np.nan), 0), 3)}", flush=True)
         else:              # normalisation of the per-bin likelihoods (Gaussian; Student-t with n-1 degrees of freedom x scale)
@@ -452,7 +470,14 @@ class Joint:
         else:
             w = weights(self.mp, self.x, p)
             ds = (1 - p["f_mis"]) * self.cen + p["f_mis"] * mis_at(self.mis, p["sigma_off"]) + self.th     # (N,K,B)
-        if self.lss:
+        if self.intr:
+            r = (self.d0[:, None, :] - ds) * self.ok[:, None, :]                                         # unmeasured bins: zero residual
+            C = self.Cb + self.Ic + p["c_ell"] * self.Ie + p["c_corr"] * self.bT                          # (N,K,B,B)
+            sg, ld = np.linalg.slogdet(C)
+            if np.any(sg <= 0):
+                return -np.inf
+            ll = -0.5 * (np.sum(r * np.linalg.solve(C, r[..., None])[..., 0], -1) + ld)                  # (N,K)
+        elif self.lss:
             r = self.d0[:, None, :] - ds
             ll = -0.5 * np.sum(r * (r @ self.Ci), -1)                                                     # (N,K), batched matmul
         else:
@@ -617,6 +642,8 @@ def run(mode, selection, data, tag, timeout=None):
     if mode == "twostep" and selection == "det":
         return twostep_det(data, tag)
     names = ["alpha", "beta", "gamma"] + (["sig_int"] if selection != "det" else []) + (["f_mis", "sigma_off"] if mode != "twostep" else [])
+    if mode == "joint" and COV["mode"] == "lssint":
+        names += ["c_corr", "c_ell"]
     if mode == "joint" and CONTAM["mode"] == "free":
         tiers = set(np.asarray(data["x"]["tier"]).tolist())
         names += [f"q{t}" for t in (95, 90, 80, 0) if t in tiers]
@@ -630,7 +657,7 @@ def run(mode, selection, data, tag, timeout=None):
     pr = Prior()
     for n in names:
         pr.add_parameter(n, dist=PRI[n])
-    p0 = dict(alpha=0.3, beta=1.1, gamma=0.0, sig_int=0.2, f_mis=0.4, sigma_off=0.2)
+    p0 = dict(alpha=0.3, beta=1.1, gamma=0.0, sig_int=0.2, f_mis=0.4, sigma_off=0.2, c_corr=5.0, c_ell=3.7)
     if mode == "twostep" and selection == "det":
         return
     t = time.time(); [L.loglike(p0) for _ in range(3)]
@@ -680,7 +707,7 @@ if __name__ == "__main__":
     ap.add_argument("--chance-mis", action="store_true", help="forward dilution: chance profile miscentred like genuine clusters")
     ap.add_argument("--stacks", default="", help="stack layout tag (measurement/subset_<subset>_<TAG>, from build_escale_stacks.py --out-tag)")
     ap.add_argument("--min-n", type=int, default=50, help="forward: smallest stack used")
-    ap.add_argument("--cov", default="diag", choices=["diag", "lss"], help="joint covariance: galaxy bootstrap only, or + B L(z) B (step A)")
+    ap.add_argument("--cov", default="diag", choices=["diag", "lss", "lssint"], help="joint covariance: galaxy bootstrap only, + B L(z) B (step A), + Gruen+15 intrinsic (step D)")
     ap.add_argument("--bin-lik", default="sh", choices=["sh", "gauss"],
                     help="joint: per-bin likelihood of the non-floored bins, Sellentin-Heavens (default) or Gaussian (diagnostic)")
     ap.add_argument("--gauss-prior", nargs="*", default=[], metavar="NAME=MU,SIGMA",
@@ -698,7 +725,7 @@ if __name__ == "__main__":
     STACKS.update(tag=a.stacks, min_n=a.min_n)
     BINLIK["mode"] = a.bin_lik
     COV["mode"] = a.cov
-    if a.cov == "lss" and (a.mode != "joint" or a.data or a.inject):
+    if a.cov != "diag" and (a.mode != "joint" or a.data or a.inject):
         raise SystemExit("--cov lss: joint fit of the real data only")
     GP = {}
     for x in a.gauss_prior:
@@ -714,7 +741,7 @@ if __name__ == "__main__":
     tag = (f"{a.mode}_{a.selection}_{a.subset}" + (f"_inj{a.inject[0]}s{a.inject[1]}" + ("hB" if a.template_half == "A" else "") if a.inject else "")
            + (f"_cont{a.contam}" + ("A" if a.template_half == "A" else "") + ("pop" if a.chance == "population" else "") + ("qlx" if a.q_lx else "") + (f"q{a.q_flat:g}" if a.q_flat is not None else "") + ("mis" if a.chance_mis else "")
               if a.contam != "none" else "") + "".join(f"_fix{k}{v:g}" for k, v in sorted(FIX.items())) + "".join(f"_gp{k}{m:g}_{g:g}" for k, (m, g) in sorted(GP.items())) + (f"_st{a.stacks}" if a.stacks else "")
-           + (f"_minn{a.min_n}" if a.min_n != 50 else "") + ("_gaussbins" if a.bin_lik == "gauss" and a.cov != "lss" else "") + ("_lss" if a.cov == "lss" else "") + (f"_{a.tag}" if a.tag else ""))
+           + (f"_minn{a.min_n}" if a.min_n != 50 else "") + ("_gaussbins" if a.bin_lik == "gauss" and a.cov == "diag" else "") + (f"_{a.cov}" if a.cov != "diag" else "") + (f"_{a.tag}" if a.tag else ""))
     if a.boot:
         if a.mode != "joint":
             raise SystemExit("--boot is for the joint fit")
