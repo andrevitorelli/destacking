@@ -118,7 +118,7 @@ def one_lens(ra, dec, zl, T, full):
             et = -e1 * np.cos(2 * t) - e2 * np.sin(2 * t); ex = -e1 * np.sin(2 * t) + e2 * np.cos(2 * t)
             vals = [np.ones_like(W), W, w * iv * et, w * iv * ex, (w * iv) ** 2]
             out[v] = dict(s6=binsum(R, vals, E6), s16=binsum(R, vals, E16),
-                          stake=np.array([1 / iv, et, ex, w, R, np.zeros_like(R)], np.float32) if full else None, n=int(k.sum()))
+                          stake=np.array([np.minimum(1 / iv, 1e30), et, ex, w, R, np.zeros_like(R)], np.float32) if full else None, n=int(k.sum()))
         else:
             e = S["e1" if v[0] == "1" else "e2"][rows][k]
             out[v] = dict(s6=binsum(R, [W, W * e], E6), s16=binsum(R, [W, W * e], E16))

@@ -6,7 +6,9 @@ The sample (build_sample_y6.py) is already cut on the Y6 footprint; it is copied
 array below follows its row order.
 
 Per stack s (clusters in a z x L_X/E(z) bin, with their random points), per radial bin:
-    response  R_s = 0.5 [ (sum W e1 / sum W)_1p - (..)_1m + (sum W e2 / sum W)_2p - (..)_2m ] / 0.02     (estimator weights W)
+    response  R_s = 0.5 [ (sum W e1 / sum W)_1p - (..)_1m + (sum W e2 / sum W)_2p - (..)_2m ] / 0.02     (estimator weights W),
+              one value per stack from all its sources (all radial bins, 0.13-5 Mpc): per-bin responses scatter by
+              +-0.2 in the sparse inner bins and blow up the bootstrap (kept as response_bin, diagnostic only)
     DS_lens   = sum(w <S^-1> e_t) / (R_s sum W)    and DS_rand likewise from the randoms (same response)
     boost     B = (sum W / N)_clusters / (sum W / N)_randoms ;   DS = B (DS_lens - DS_rand)
 covariance from cluster bootstraps (clusters resampled with their randoms); B(R) fitted with 1 + B0 (R/Rs)^alpha.
@@ -49,12 +51,16 @@ def stack_once(cl, rnd, grid):
     """Stack quantities for cluster rows cl and random rows rnd (lens indices) on grid '6' or '16'."""
     s = G[f"s{grid}"]
     nsh_c = s["noshear"][cl].sum(0); nsh_r = s["noshear"][rnd].sum(0)
-    def mean_e(v):
-        x = s[v][cl].sum(0); return x[1] / np.where(x[0] > 0, x[0], np.nan)
-    R = 0.5 * ((mean_e("1p") - mean_e("1m")) + (mean_e("2p") - mean_e("2m"))) / 0.02
+    def mean_e(v, axis=None):
+        x = s[v][cl].sum(0)
+        if axis is None:                                   # whole stack (all radial bins): the response used
+            x = x.sum(1); return x[1] / x[0]
+        return x[1] / np.where(x[0] > 0, x[0], np.nan)
+    R_bin = 0.5 * ((mean_e("1p", 1) - mean_e("1m", 1)) + (mean_e("2p", 1) - mean_e("2m", 1))) / 0.02   # diagnostic only
+    R = 0.5 * ((mean_e("1p") - mean_e("1m")) + (mean_e("2p") - mean_e("2m"))) / 0.02 * np.ones(len(R_bin))
     ds_l = nsh_c[2] / (R * nsh_c[1]); ds_r = nsh_r[2] / (R * nsh_r[1])
     B = (nsh_c[1] / len(cl)) / (nsh_r[1] / max(len(rnd), 1))
-    return dict(R=R, ds_lens=ds_l, ds_rand=ds_r, B=B, ds=B * (ds_l - ds_r), dsx=nsh_c[3] / (R * nsh_c[1]))
+    return dict(R=R, R_bin=R_bin, ds_lens=ds_l, ds_rand=ds_r, B=B, ds=B * (ds_l - ds_r), dsx=nsh_c[3] / (R * nsh_c[1]))
 
 
 def stack_boot(cl_rows, nboot, seed):
@@ -121,7 +127,7 @@ def write_stacks(path, rows, tab, nz, nl, nboot, ncpu, R16, BL16):
         fits[nm] = fit_boost(R16, r["16"]["B"], r["16"]["B_cov"])
         stacks[nm] = dict(z_bin=i, lx_bin=j, n_stacked=int(m.sum()), ids=np.asarray(tab["ID"])[rows[m]], z_mean=float(z[m].mean()),
                           logLxE_mean=float(llx[m].mean()), sigmas=r["16"]["ds"], sigmas_cov=r["16"]["cov"], boosts=r["16"]["B"],
-                          boosts_cov=r["16"]["B_cov"], response=r["16"]["R"], ds_rand=r["16"]["ds_rand"], xigmas=r["16"]["dsx"],
+                          boosts_cov=r["16"]["B_cov"], response=r["16"]["R"], response_bin=r["16"]["R_bin"], ds_rand=r["16"]["ds_rand"], xigmas=r["16"]["dsx"],
                           response6=r["6"]["R"], ds_rand6=r["6"]["ds_rand"], nboot_ok=r["16"]["nboot_ok"])
     os.makedirs(path, exist_ok=True)
     pickle.dump(dict(stacks=stacks, z_edges=z_edges, lx_edges=l_edges, radii=R16, bin_limits=BL16, boost_fits=fits, nboot=nboot,
