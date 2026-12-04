@@ -1,4 +1,6 @@
-"""Per-cluster lensing measurement of the eSCALE x DES Y3 sample (2026-10-21).
+"""ARCHIVAL (DES Y3), not used since 2026-12-04: the Y6 pipeline is scripts/y6/ (build_sample_y6.py, measure_y6.py, stack_y6.py).
+
+Per-cluster lensing measurement of the eSCALE x DES Y3 sample (2026-10-21).
 
 For every cluster (X-ray peak centre, z_splus) it stores
   * the raw background array (stake: Sigma_crit, e_t, e_x, W, R, M), from which the stacks and their member

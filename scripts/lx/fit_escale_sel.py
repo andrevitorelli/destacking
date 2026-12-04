@@ -1,4 +1,4 @@
-"""Selection-modelled Lx-M fits of the eSCALE x DES Y3 sample with the three frameworks (2026-10-21).
+"""Selection-modelled Lx-M fits of the eSCALE x DES Y6 sample (Y3 until 2026-12-04) with the three frameworks (2026-10-21).
 
 Same relation, pivots, concentrations, miscentring and two-halo term as fit_escale.py, but each cluster's mass is
 no longer the deterministic inverse of the relation.  It is the distribution (destacking.selection.MassPrior)
@@ -33,9 +33,10 @@ from destacking.model import _nfw_components
 from destacking.selection import Population, Relation, ObservableModel, Stage, Selection, MassPrior, erf_completeness
 
 D = os.path.expanduser("~/destacking_data/lx_splus_erosita_des")
-M = os.environ.get("ESCALE_MEAS", f"{D}/measurement")       # Y6: <measurement>/<tag>/fitready (2026-12-04)
-SAMPLE = os.environ.get("ESCALE_SAMPLE", f"{D}/escale_des_sample.fits")
-OUT = os.environ.get("ESCALE_FIT_OUT", f"{D}/fits_sel")
+M = os.environ.get("ESCALE_MEAS", f"{D}/y6/fitready")       # DES Y6 (2026-12-04): stack_y6.py output; nothing from Y3
+RND = os.environ.get("ESCALE_RANDOMS", f"{D}/randoms_y6")
+SAMPLE = os.environ.get("ESCALE_SAMPLE", f"{D}/y6/fitready/sample.fits")
+OUT = os.environ.get("ESCALE_FIT_OUT", f"{D}/fits_sel_y6")
 PIV = lx.Pivots(43.26, 14.1, 0.18)
 GRID = np.linspace(11.8, 15.8, 61)
 SOFF = np.linspace(0.01, 1.0, 34)
@@ -120,17 +121,15 @@ def load_real(subset):
         stacks = [dict(name=nm, d=np.asarray(s["sigmas"], float), C=np.asarray(s["sigmas_cov"], float), n=s["n_stacked"],
                        rows=np.array([idrow[int(i)] for i in s["ids"]])) for nm, s in sorted(st["stacks"].items())]
         K16, R16 = W["K"], st["radii"]
-        if subset == "all" and "ESCALE_MEAS" not in os.environ:      # archival Y3 stack fits; Y6 computes its own below
-            ts = json.load(open(f"{D}/fits/twostep.json"))["stacks"]
-        else:     # per-stack single-halo fits of the subset's stacks (two-step first step), cached
-            cache = f"{sd}/stack_fits.json"
-            if not os.path.exists(cache):
-                import fit_escale as fe
-                from multiprocessing import Pool
-                fe.M = sd
-                with Pool(min(NPOOL, len(stacks))) as pool:
-                    json.dump(dict(pool.map(fe.fit_one_stack, [s["name"] for s in stacks])), open(cache, "w"), indent=1, default=float)
-            ts = json.load(open(cache))
+        # per-stack single-halo fits of the subset's stacks (two-step first step), cached
+        cache = f"{sd}/stack_fits.json"
+        if not os.path.exists(cache):
+            import fit_escale as fe
+            from multiprocessing import Pool
+            fe.M = sd
+            with Pool(min(NPOOL, len(stacks))) as pool:
+                json.dump(dict(pool.map(fe.fit_one_stack, [s["name"] for s in stacks])), open(cache, "w"), indent=1, default=float)
+        ts = json.load(open(cache))
         for s in stacks:
             s["logM_fit"] = ts[s["name"]]["logM"]
     tier = np.where(np.asarray(cat["P95"], bool), 95, np.where(np.asarray(cat["P90"], bool), 90,
@@ -203,7 +202,7 @@ CONTAM = dict(mode="none", q_below80=0.85, template_half="all", chance="template
 def tier_q():
     """q per highest-flag tier (95: P95; 90: P90, not P95; 80: only P80) = N_rand(tier) / N_real(tier) after our cuts
     (the flags are not nested; every real cluster has at least one, so tier 0 never occurs in the real sample)."""
-    c = json.load(open(f"{D}/randoms/contamination.json"))
+    c = json.load(open(f"{RND}/contamination.json"))
     q = {int(t): v["q"] for t, v in c["tiers"].items()}
     q[0] = CONTAM["q_below80"]
     return q
@@ -226,10 +225,10 @@ def _logit_odds(x1, w1, x0, xe):
 
 def q_lx(x, tier, n_inj):
     """Per-cluster chance probability in (log L_X E^-1, z); see CONTAM["qlx"]."""
-    pool = Table.read(f"{D}/randoms/escale_random_pool.fits")
+    pool = Table.read(f"{RND}/escale_random_pool.fits")
     xp = np.c_[np.log10(np.asarray(pool["LX_EZ"], float)), np.asarray(pool["Z"], float)]
     xs = np.c_[x["logLx_obs"] - np.log10(lx.efunc(x["z"])), x["z"]]
-    tp = np.asarray(pool["TIER"]); c = json.load(open(f"{D}/randoms/contamination.json"))
+    tp = np.asarray(pool["TIER"]); c = json.load(open(f"{RND}/contamination.json"))
     q = np.empty(len(xs))
     if n_inj:
         ev = np.asarray(pool["CID"]) % 2 == 0
@@ -250,7 +249,7 @@ def chance_template(half="all"):
     """Fit DS_b = A_b (L/1e43.2)^s to the (boosted) random-pool profiles; returns (A_b, s, sig2_b, n_used)."""
     from cluster_toolkit.boostfactors import boost_powerlaw_at_R
     from scipy.optimize import least_squares
-    pool = Table.read(f"{D}/randoms/escale_random_pool.fits"); a = np.load(f"{D}/randoms/measurement/joint6.npz")
+    pool = Table.read(f"{RND}/escale_random_pool.fits"); a = np.load(f"{RND}/measurement/joint6.npz")
     use = np.ones(len(pool), bool) if half == "all" else (np.asarray(pool["CID"]) % 2 == 0)
     st = pickle.load(open(f"{M}/stacks.pkl", "rb"))
     z = np.asarray(pool["Z"], float); llx = np.log10(np.asarray(pool["LX_EZ"], float))
@@ -286,12 +285,12 @@ def _lognormal_grid(mu, s):
 
 def chance_population(half="all"):
     """Fit (a_ch, b_ch, s_ch) of the chance-match mass distribution on the random pool (cached)."""
-    cache = f"{D}/randoms/chance_population_{half}.json"
+    cache = f"{RND}/chance_population_{half}.json"
     if os.path.exists(cache):
         return json.load(open(cache))
     from cluster_toolkit.boostfactors import boost_powerlaw_at_R
     from scipy.optimize import minimize
-    pool = Table.read(f"{D}/randoms/escale_random_pool.fits"); a = np.load(f"{D}/randoms/measurement/joint6.npz")
+    pool = Table.read(f"{RND}/escale_random_pool.fits"); a = np.load(f"{RND}/measurement/joint6.npz")
     use = np.ones(len(pool), bool) if half == "all" else (np.asarray(pool["CID"]) % 2 == 0)
     st = pickle.load(open(f"{M}/stacks.pkl", "rb"))
     z = np.asarray(pool["Z"], float); llx = np.log10(np.asarray(pool["LX_EZ"], float))
@@ -371,7 +370,7 @@ class Joint:
             tq = tier_q()
             n_inj = int((self.tier == -1).sum())
             if n_inj:
-                c = json.load(open(f"{D}/randoms/contamination.json"))
+                c = json.load(open(f"{RND}/contamination.json"))
                 qa = (c["n_random_after_cuts"]["95"] + n_inj) / (c["n_real"]["95"] + n_inj)
                 self.q_fixed = np.full(self.N, qa)
             else:
@@ -527,8 +526,8 @@ def load_injected(base, n_add, seed):
     every subset).  Joint fit only (no stacks)."""
     from cluster_toolkit.boostfactors import boost_powerlaw_at_R
     data = load_real(base)
-    pool = Table.read(f"{D}/randoms/escale_random_pool.fits")
-    a = np.load(f"{D}/randoms/measurement/joint6.npz")
+    pool = Table.read(f"{RND}/escale_random_pool.fits")
+    a = np.load(f"{RND}/measurement/joint6.npz")
     assert np.all(a["ids"] == np.asarray(pool["ID"]))
     base_cid = set(np.asarray(Table.read(SAMPLE)["CID"])[data["keep"]].astype(int))
     avail = np.flatnonzero(~np.isin(np.asarray(pool["CID"]).astype(int), list(base_cid)))

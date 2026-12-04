@@ -1,4 +1,6 @@
-"""Build the eSCALE x DES Y3 lensing sample for the Lx-M analysis (2026-10-21).
+"""ARCHIVAL (DES Y3), not used since 2026-12-04: the Y6 pipeline is scripts/y6/ (build_sample_y6.py, measure_y6.py, stack_y6.py).
+
+Build the eSCALE x DES Y3 lensing sample for the Lx-M analysis (2026-10-21).
 
 Input: gas_mass_uniqueIDs_AME_r200_Rc_corrected.fits (eSCALE, Doubrawa et al. 2026, SCALE II; the catalogue to use from
 2026-12-02 on: same X-ray quantities, positions, z and flags as the August gas_mass_uniqueIDs_AME_r200.fits for its 3813

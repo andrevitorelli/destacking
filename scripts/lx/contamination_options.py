@@ -3,7 +3,7 @@
 Real matches: the per-magnitude catalogues ~/data/eSCALE_project/eSCALE_<mag>.fits (one row per X-ray source and
 magnitude limit; flags p80/p90/p95).  Randoms: the 12 random files (build_random_pool.LEVEL: magnitude limit and level).
 Both get the cuts of build_escale_sample.py row by row (0.08 < z < 0.25 at the matched group's redshift; X-ray peak in
-DES Y3 with >= 80% of a 3 Mpc disc covered; not in the three bad tiles; X-ray-optical offset <= OFF_MAX; finite flux),
+the DES Y6 joint mask with >= 80% of a 3 Mpc disc covered; not in the three bad tiles; X-ray-optical offset <= OFF_MAX; finite flux),
 the randoms with the optical position un-shifted (+10 deg in RA) for the offset.  An X-ray source passes level L if any
 of its brightest-limit partner has flag L (real) or that pair lies in a level-L random file, as in our sample
 (the merged catalogue takes each X-ray source's row from the brightest-limit catalogue); "any" = any level.  Expected spurious
@@ -25,14 +25,13 @@ from astropy.coordinates import SkyCoord
 from astropy.cosmology import FlatLambdaCDM
 from astropy.table import Table
 
-from build_random_pool import LEVEL, SHIFT
+from build_random_pool import LEVEL, SHIFT, footprint_cut
 
 E = os.path.expanduser("~/data/eSCALE_project")
 D = os.path.expanduser("~/destacking_data/lx_splus_erosita_des")
 COSMO = FlatLambdaCDM(H0=70, Om0=0.3)
 BAD_TILES = (71150, 42144, 38132)
 MAGS = ["20", "19.5", "19", "18.5"]
-OCC = np.load(f"{D}/des_metacal_counts_nside512.npz")["cnt"] > 0
 
 
 def flag(col):
@@ -44,11 +43,8 @@ def base_cuts(cid, ra_x, dec_x, ra_o, dec_o, z, flux):
     DA = COSMO.angular_diameter_distance(np.clip(z, 1e-3, None)).to_value(u.Mpc)
     off = np.radians(SkyCoord(ra_o, dec_o, unit="deg").separation(SkyCoord(ra_x, dec_x, unit="deg")).deg) * DA
     zc = (z > 0.08) & (z < 0.25)
-    vec = hp.ang2vec(ra_x, dec_x, lonlat=True)
-    cover = np.zeros(len(z))
-    for n in np.flatnonzero(zc):
-        cover[n] = OCC[hp.query_disc(512, vec[n], 3.0 / DA[n])].mean()
-    in_des = OCC[hp.ang2pix(512, ra_x, dec_x, lonlat=True)] & (cover >= 0.8)
+    in_des = np.zeros(len(z), bool); kz = np.flatnonzero(zc)
+    in_des[kz] = footprint_cut(ra_x[kz], dec_x[kz], DA[kz])[0]
     keep = zc & in_des & ~np.isin(cid // 1000, BAD_TILES) & np.isfinite(flux) & (flux > 0)
     return keep, off
 

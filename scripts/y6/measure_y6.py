@@ -1,7 +1,7 @@
 """DES Y6 cluster lensing measurement: probability-weighted sources, random points, sheared-catalogue sums (2026-12-04).
 
 Lenses: the clusters of a sample FITS (ID, RA, DEC, Z) plus N_RAND random points per cluster, drawn uniformly inside
-the Y6 joint mask within the cluster's NSIDE-8 HEALPix cell (so the randoms follow the local footprint and depth) and
+the Y6 joint mask (evaluated at positions, y6mask.py) within the cluster's NSIDE-8 HEALPix cell (so the randoms follow the local footprint and depth) and
 given the cluster's redshift (so they follow the redshift distribution).  Every lens gets the joint-mask coverage
 fraction of a 3 Mpc disc (cut at analysis time, >= 0.8 as before).
 
@@ -39,10 +39,9 @@ from scipy.interpolate import RegularGridInterpolator
 import xlensing.data as xd
 
 PROD = "/scratch/andrezvitorelli/data/des_y6_products"
-MASK = "/scratch/andrezvitorelli/github/DESY6/jointmask_DESY6_2024-06-04.hsp"
 NSIDE = 64
 RMAX = 5.3
-COVER_R, COVER_NSIDE = 3.0, 512
+COVER_R = 3.0
 H0, OM, CLIGHT = 70.0, 0.3, 299792.458
 FAC = 1.6625e18 / 1e12          # c^2/(4 pi G) in Msun/Mpc, and Mpc^2 -> pc^2: Sigma_crit [Msun/pc^2] = FAC * D_s/(D_l D_ls) [1/Mpc]
 
@@ -91,9 +90,9 @@ def query(v, ra, dec, rad):
     return np.concatenate(rows) if rows else np.empty(0, int)
 
 
-def coverage(ra, dec, z):
-    pix = hp.query_disc(COVER_NSIDE, hp.ang2vec(ra, dec, lonlat=True), COVER_R / da(z), inclusive=False, nest=True)
-    return float(G["frac"][pix].mean()) if len(pix) else 0.0
+def coverage(ra, dec, z, rng=None):
+    """Y6 joint-mask coverage of a COVER_R disc (y6_footprint.py: the cut used for the sample and the randoms pool)."""
+    return float(G["foot"].coverage(ra, dec, np.degrees(COVER_R / da(z)))[0])
 
 
 def binsum(R, vals, edges):
@@ -144,29 +143,27 @@ def main():
     if a.first:
         cat = cat[:a.first]
     nc = len(cat)
-    # --- joint mask: coverage map and valid pixels for the randoms
-    import healsparse as hs
-    m = hs.HealSparseMap.read(MASK); ns = m.nside_sparse; valid = m.valid_pixels
-    sh = 2 * int(np.log2(ns // COVER_NSIDE))
-    G["frac"] = np.bincount(valid >> sh, minlength=hp.nside2npix(COVER_NSIDE)) / float(4 ** (sh // 2))
-    cell = valid >> (2 * int(np.log2(ns // 8)))
-    order = np.argsort(cell, kind="stable"); cstart = np.r_[0, np.cumsum(np.bincount(cell, minlength=hp.nside2npix(8)))]
-    print(f"mask: nside {ns}, {len(valid)} valid pixels, {hp.nside2pixarea(ns, degrees=True) * len(valid):.0f} deg2 [{time.time() - t0:.0f}s]", flush=True)
-    # --- lenses: clusters + randoms
-    rng = np.random.default_rng(20261204)
+    # --- lenses: clusters + randoms (Y6 joint mask evaluated at positions: y6mask.py)
+    import sys as _sys
+    _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from y6mask import Y6Mask
+    import y6_footprint
+    G["foot"] = y6_footprint; G["mask"] = Y6Mask(); rng = np.random.default_rng(20261204)
+    print(f"mask loaded [{time.time() - t0:.0f}s]", flush=True)
     L = dict(type=[], parent=[], id=[], ra=[], dec=[], z=[], cov=[])
     for k in range(nc):
         ra, dec, z = float(cat["RA"][k]), float(cat["DEC"][k]), float(cat["Z"][k])
         L["type"].append(0); L["parent"].append(k); L["id"].append(int(cat["ID"][k])); L["ra"].append(ra); L["dec"].append(dec); L["z"].append(z)
-        L["cov"].append(coverage(ra, dec, z))
-        c8 = hp.ang2pix(8, ra, dec, lonlat=True, nest=True); pool = order[cstart[c8]:cstart[c8 + 1]]
-        got, tries = 0, 0
-        while got < a.nrand and tries < 50 * a.nrand and len(pool):
-            rr, dd = hp.pix2ang(ns, valid[pool[rng.integers(len(pool))]], lonlat=True, nest=True); tries += 1
-            cv = coverage(rr, dd, z)
+        L["cov"].append(coverage(ra, dec, z, rng))
+        c8 = hp.ang2pix(8, ra, dec, lonlat=True, nest=True)
+        rr, dd = G["mask"].randoms_in_cell(c8, 8, 3 * a.nrand, rng); got = 0
+        for x, y in zip(rr, dd):
+            cv = coverage(x, y, z, rng)
             if cv >= 0.8:
-                L["type"].append(1); L["parent"].append(k); L["id"].append(-1); L["ra"].append(float(rr)); L["dec"].append(float(dd)); L["z"].append(z)
+                L["type"].append(1); L["parent"].append(k); L["id"].append(-1); L["ra"].append(float(x)); L["dec"].append(float(y)); L["z"].append(z)
                 L["cov"].append(cv); got += 1
+            if got == a.nrand:
+                break
     for kk in L:
         L[kk] = np.asarray(L[kk])
     G.update(type=L["type"], parent=L["parent"], ra=L["ra"], dec=L["dec"], cov=L["cov"], z=np.asarray(cat["Z"], float), margin=a.margin)

@@ -9,7 +9,7 @@ the p80, p90 and p95 matching thresholds (largest to smallest file, confirmed by
 0.07-0.08, i.e. 1 - purity).
 
 The pool applies the cuts of build_escale_sample.py with the optical position un-shifted (+10 deg in RA) for the
-S-PLUS-X-ray offset:  0.08 < z < 0.25; X-ray peak in DES Y3 (>= 80% of a 3 Mpc disc); not in tiles
+S-PLUS-X-ray offset:  0.08 < z < 0.25; X-ray peak in the DES Y6 joint mask (>= 80% of a 3 Mpc disc, y6_footprint.py); not in tiles
 071150/042144/038132; offset <= 2 Mpc.  One partner per X-ray source (the same source can be chance-matched in
 several magnitude catalogues): the partner from the brightest-limit (-20) catalogue first, else -19.5, -19, -18.5.
 
@@ -31,9 +31,13 @@ from astropy.coordinates import SkyCoord
 from astropy.cosmology import FlatLambdaCDM
 from astropy.table import Table
 
+import sys as _sys
+_sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "y6"))
+from y6_footprint import footprint_cut   # DES Y6 joint mask (2026-12-04): nothing from Y3
+
 SRC = os.path.expanduser("~/data/eSCALE_project/randoms")
 D = os.path.expanduser("~/destacking_data/lx_splus_erosita_des")
-OUT = f"{D}/randoms"
+OUT = os.environ.get("ESCALE_RANDOMS", f"{D}/randoms_y6")   # Y6 (2026-12-04); randoms/ = archival Y3
 COSMO = FlatLambdaCDM(H0=70, Om0=0.3)
 BAD_TILES = (71150, 42144, 38132)
 Z_MIN, Z_MAX, OFF_MAX, R_CHECK, MIN_COVER, SHIFT = 0.08, 0.25, 2.0, 3.0, 0.8, 10.0
@@ -67,12 +71,10 @@ def main():
     DA = COSMO.angular_diameter_distance(np.clip(z, 1e-3, None)).to_value(u.Mpc)
     off = np.radians(SkyCoord((a["ra_opt"] + SHIFT) % 360, a["dec_opt"], unit="deg").separation(
         SkyCoord(a["ra"], a["dec"], unit="deg")).deg) * DA
-    occ = np.load(f"{D}/des_metacal_counts_nside512.npz")["cnt"] > 0
-    vec = hp.ang2vec(a["ra"], a["dec"], lonlat=True)
-    cover = np.array([occ[hp.query_disc(512, v, R_CHECK / d)].mean() for v, d in zip(vec, DA)])
-    in_des = occ[hp.ang2pix(512, a["ra"], a["dec"], lonlat=True)] & (cover >= MIN_COVER)
+    in_des = np.zeros(len(a), bool); kz = np.flatnonzero((z > Z_MIN) & (z < Z_MAX))
+    in_des[kz] = footprint_cut(a["ra"][kz], a["dec"][kz], DA[kz])[0]
     keep = np.ones(len(a), bool)
-    for lab, m in [("0.08 < z < 0.25", (z > Z_MIN) & (z < Z_MAX)), ("X-ray peak in DES", in_des),
+    for lab, m in [("0.08 < z < 0.25", (z > Z_MIN) & (z < Z_MAX)), ("X-ray peak in DES Y6", in_des),
                    ("not in bad tiles", ~np.isin(a["cid"] // 1000, BAD_TILES)), ("offset <= 2 Mpc", off <= OFF_MAX),
                    ("finite flux and Lx", np.isfinite(a["flux"]) & (a["flux"] > 0) & np.isfinite(a["lx"]) & (a["lx"] > 0))]:
         keep &= m
@@ -124,7 +126,7 @@ def main():
     log.append(f"pool: {len(out)} X-ray sources with one chance partner each "
                f"(magnitude limits {dict(zip(*np.unique(p['mag'], return_counts=True)))})")
     log.append(f"per-level unique X-ray sources after cuts (brightest-partner flags): {counts}; any-magnitude flags: {counts_any}")
-    real = Table.read(f"{D}/escale_des_sample.fits")
+    real = Table.read(os.environ.get("ESCALE_SAMPLE", f"{D}/escale_y6_sample.fits"))   # the Y6 sample (build_sample_y6.py)
     n_real = {80: int(real["P80"].sum()), 90: int(real["P90"].sum()), 95: int(real["P95"].sum()), "all": len(real)}
     tr = np.where(np.asarray(real["P95"], bool), 95, np.where(np.asarray(real["P90"], bool), 90, 80))
     tiers = {t: dict(n_random=int((out["TIER"] == t).sum()), n_real=int((tr == t).sum())) for t in (95, 90, 80)}

@@ -1,4 +1,4 @@
-"""Deterministic Lx-M fits of the eSCALE x DES Y3 sample with the three frameworks (2026-10-21).
+"""Deterministic Lx-M fits of the eSCALE x DES Y6 sample (Y3 until 2026-12-04) with the three frameworks (2026-10-21).
 
 Relation (Pederneiras et al. 2025, Eq. 1), no scatter, inverted exactly for the mass of each cluster:
 
@@ -29,9 +29,9 @@ import xlensing.model as xm
 from nautilus import Prior, Sampler
 
 D = os.path.expanduser("~/destacking_data/lx_splus_erosita_des")
-M = os.environ.get("ESCALE_MEAS", f"{D}/measurement")       # Y6: <measurement>/<tag>/fitready (2026-12-04)
-SAMPLE = os.environ.get("ESCALE_SAMPLE", f"{D}/escale_des_sample.fits")
-OUT = f"{D}/fits"
+M = os.environ.get("ESCALE_MEAS", f"{D}/y6/fitready")       # DES Y6 (2026-12-04): stack_y6.py output; nothing from Y3
+SAMPLE = os.environ.get("ESCALE_SAMPLE", f"{D}/y6/fitready/sample.fits")
+OUT = os.environ.get("ESCALE_FIT_OUT", f"{D}/fits_y6")
 PIV = lx.Pivots(43.26, 14.1, 0.18)
 NAMES = ["alpha", "beta", "gamma", "f_mis", "sigma_off"]
 PRIORS = {"alpha": stats.uniform(-2, 4), "beta": stats.uniform(0.3, 2.7), "gamma": stats.uniform(-15, 30),

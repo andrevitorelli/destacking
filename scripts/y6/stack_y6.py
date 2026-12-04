@@ -2,8 +2,8 @@
 data vectors, written in the format the Lx fit code reads (2026-12-04).
 
 Input: measure_y6.py output (stakes.pkl, sums.npz, lenses.npz) and its sample FITS.
-Clusters with Y6 joint-mask coverage < 0.8 (3 Mpc disc) are dropped; the kept sample is written as fitready/sample.fits
-and every array below follows its row order.
+The sample (build_sample_y6.py) is already cut on the Y6 footprint; it is copied to fitready/sample.fits and every
+array below follows its row order.
 
 Per stack s (clusters in a z x L_X/E(z) bin, with their random points), per radial bin:
     response  R_s = 0.5 [ (sum W e1 / sum W)_1p - (..)_1m + (sum W e2 / sum W)_2p - (..)_2m ] / 0.02     (estimator weights W)
@@ -144,7 +144,7 @@ def main():
     tab0 = Table.read(a.sample)
     cl_lens = np.flatnonzero(L["type"] == 0)                      # lens index of each sample row (same order as the sample)
     assert np.all(L["id"][cl_lens] == np.asarray(tab0["ID"]))
-    keep = L["cov"][cl_lens] >= 0.8
+    keep = np.ones(len(cl_lens), bool)        # the sample is already cut on the Y6 footprint (build_sample_y6.py)
     tab = tab0[keep]; lens_of = cl_lens[keep]
     rnd_of = {int(l): np.flatnonzero((L["type"] == 1) & (L["parent"] == L["parent"][l])) for l in lens_of}
     G.update(s6={k.split("_", 1)[1]: S[k] for k in S.files if k.startswith("s6_")}, s16={k.split("_", 1)[1]: S[k] for k in S.files if k.startswith("s16_")},
@@ -154,7 +154,7 @@ def main():
     R6 = np.sqrt(E6[:-1] * E6[1:]); R16 = np.sqrt(E16[:-1] * E16[1:])
     out = f"{a.meas}/fitready"; os.makedirs(out, exist_ok=True)
     tab.write(f"{out}/sample.fits", overwrite=True)
-    print(f"sample: {len(tab0)} clusters, {int(keep.sum())} with Y6 coverage >= 0.8; randoms per kept cluster: "
+    print(f"sample: {len(tab0)} clusters (min Y6 coverage {L['cov'][cl_lens].min():.3f}); randoms per cluster: "
           f"{np.mean([len(v) for v in rnd_of.values()]):.1f}", flush=True)
     # stacks: all (3x5), p95 (3x3), p90 (3x5)
     rows_all = np.arange(len(tab))

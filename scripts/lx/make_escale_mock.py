@@ -42,7 +42,7 @@ def main():
     seed = int(sys.argv[1]); area = float(sys.argv[2]) if len(sys.argv) > 2 else 830.0
     dry = "--dry" in sys.argv
     rng = np.random.default_rng(seed); t0 = time.time()
-    cat = Table.read(f"{D}/escale_des_sample.fits")
+    cat = Table.read(os.environ.get("ESCALE_SAMPLE", f"{D}/y6/fitready/sample.fits"))   # Y6 sample (2026-12-04)
     raw = Table.read(f"{D}/gas_mass_uniqueIDs_AME_r200_Rc_corrected.fits")   # fluxes by CID6722: identical to the Aug file
     row = {int(c): k for k, c in enumerate(raw["CID6722"])}
     ix = np.array([row[int(c)] for c in cat["CID"]])

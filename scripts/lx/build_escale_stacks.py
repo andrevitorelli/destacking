@@ -1,4 +1,6 @@
-"""Stacks, member weights and boost factors for the eSCALE Lx-M analysis (2026-10-21).
+"""ARCHIVAL (DES Y3), not used since 2026-12-04: the Y6 pipeline is scripts/y6/ (build_sample_y6.py, measure_y6.py, stack_y6.py).
+
+Stacks, member weights and boost factors for the eSCALE Lx-M analysis (2026-10-21).
 
 Bins: 3 redshift bins (sample terciles) x 5 Lx/E(z) bins (quintiles within each redshift bin), ~100 clusters each.
 Each stack is measured with xlensing.data.stacked_signal on paper 1.1's 16-bin grid (0.16-3.98 Mpc centres,
