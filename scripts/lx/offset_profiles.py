@@ -24,9 +24,10 @@ CACHE = os.path.expanduser("~/destacking_data/lx_splus_erosita_des/offset_profil
 
 
 def rayleigh_weights(sigma):
-    """(O,) probabilities of the offset cells for a Rayleigh distribution of scale sigma (sum to 1)."""
-    c = np.exp(-0.5 * (_E / sigma) ** 2)
-    return c[:-1] - c[1:]
+    """Probabilities of the offset cells for a Rayleigh distribution of scale sigma (sum to 1 over the last axis):
+    (O,) for a scalar sigma, (..., O) for an array of scales."""
+    c = np.exp(-0.5 * (_E / np.asarray(sigma, float)[..., None]) ** 2)
+    return c[..., :-1] - c[..., 1:]
 
 
 def sigma_nfw(x):

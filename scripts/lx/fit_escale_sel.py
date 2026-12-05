@@ -51,7 +51,7 @@ COV = {"mode": "diag"}     # --cov: diag (galaxy bootstrap only), lss (+ B L(z) 
 LSS_MODEL = os.environ.get("ESCALE_LSS", f"{D}/y6/lss_cov/lss_cov_model.json")
 DZR = os.environ.get("ESCALE_DZR", f"{D}/y6/dz_response.npz")   # dz_response.py: d ln DS_meas / d dz per cluster and bin
 NUIS = {"on": False}
-MIS = {"mode": "mean"}     # --mis: mean (averaged miscentred profile) or latent (step B: per-cluster centring state, offset grid)       # --nuisance: shear calibration m and common source-redshift shift dz (joint)
+MIS = {"mode": "mean", "scale": False}   # scale (step B', --soff-scaling): sigma_off,c = sigma_off [D_A(z)/D_A(0.18)]^soff_b [(dF/F)/0.28]^soff_a     # --mis: mean (averaged miscentred profile) or latent (step B: per-cluster centring state, offset grid)       # --nuisance: shear calibration m and common source-redshift shift dz (joint)
 INTR = os.environ.get("ESCALE_INTR", f"{D}/y6/intrinsic_cov/intrinsic_tables.npz")   # intrinsic_cov_tables.py (step D)
 PIV = lx.Pivots(43.26, 14.1, 0.18)
 GRID = np.linspace(11.8, 15.8, 61)
@@ -77,7 +77,7 @@ PRI = {"alpha": stats.uniform(-2, 4), "beta": stats.uniform(0.3, 2.7), "gamma": 
        # to ~40% for the transfer to Delta Sigma, 200c and our masses; truncated at 0
        # calibration nuisances (2026-12-04, PROPOSED priors): m from DES Y6 metadetect, (3.4 +- 6.1) x 10^-3 at 3 sigma
        # (Yamamoto+25, arXiv:2501.05665), the 3-sigma width taken as 1 sigma; dz: DES Y6 has no DNF calibration, our choice
-       "m_shear": stats.norm(0.0034, 0.0061), "dz_src": stats.norm(0.0, 0.02),
+       "m_shear": stats.norm(0.0034, 0.0061), "dz_src": stats.norm(0.0, 0.02), "soff_a": stats.uniform(-1.0, 4.0), "soff_b": stats.uniform(-1.0, 4.0),
        "c_corr": stats.truncnorm(-5.0 / 2.0, 15.0 / 2.0, loc=5.0, scale=2.0), "c_ell": stats.truncnorm(-3.7 / 1.5, 16.3 / 1.5, loc=3.7, scale=1.5)}
 NPOOL = int(os.environ.get("NPOOL", "15"))
 FIX = {}     # --fix NAME=VALUE (2026-11-26 diagnostics)
@@ -428,7 +428,7 @@ class Joint:
             self.mp = make_prior(selection)
         self.N = len(self.x["z"])
         self.rdz = j.get("rdz") if NUIS["on"] else None
-        self.latent = MIS["mode"] == "latent"
+        self.latent = MIS["mode"] == "latent"; self.scale = MIS["scale"]
         if self.latent:   # step B: profiles at fixed offsets (offset_profiles.py), Rayleigh weights per offset cell
             if self.det or COV["mode"] == "diag" or CONTAM["mode"] != "none":
                 raise SystemExit("--mis latent: needs --cov lss or lssint, selection A/AB, no --contam")
@@ -439,6 +439,14 @@ class Joint:
             off = op.offset_tables(10 ** LMr, cc, rc, np.asarray(j["R"]))                               # (O, N*K, B)
             self.off = np.ascontiguousarray(off.reshape(len(op.OFFS), self.N, len(GRID), -1).transpose(1, 2, 0, 3))   # (N,K,O,B)
             print(f"--mis latent: {len(op.OFFS)} offsets {op.OFFS[0]:.3f}-{op.OFFS[-1]:.1f} Mpc + centred", flush=True)
+            if MIS["scale"]:   # step B': observed-quantity scaling of the offset scale, per cluster
+                da = lambda zz: xc_cosmo().angular_diameter_distance(zz).value
+                self.lnDA = np.log(da(self.x["z"]) / da(0.18))
+                self.lnFF = np.log(np.asarray(self.x["flux_err"]) / np.asarray(self.x["flux_obs"]) / 0.28)
+                print(f"--soff-scaling: ln[D_A/D_A(0.18)] {self.lnDA.min():+.2f}..{self.lnDA.max():+.2f}, "
+                      f"ln[(dF/F)/0.28] median {np.median(self.lnFF):+.2f}, 5-95% {np.percentile(self.lnFF, 5):+.2f}..{np.percentile(self.lnFF, 95):+.2f}", flush=True)
+        elif MIS["scale"]:
+            raise SystemExit("--soff-scaling needs --mis latent")
         self.contam = CONTAM["mode"] != "none" and not self.det
         if self.contam:
             llx = self.x["logLx_obs"] - np.log10(lx.efunc(self.x["z"])) - 43.2
@@ -499,7 +507,11 @@ class Joint:
             chi = np.sum(r * np.swapaxes(np.linalg.solve(C, np.swapaxes(r, 2, 3)), 2, 3), -1)          # (N,K,1+O)
         else:
             chi = np.sum(r * (r @ self.Ci[:, None, None]), -1); ld = 0.0
-        po = np.clip(self.op.rayleigh_weights(p["sigma_off"]), 1e-300, None)
+        if self.scale:   # (N,1,O): per-cluster offset scale, kept inside the offset grid
+            so = np.clip(p["sigma_off"] * np.exp(p["soff_b"] * self.lnDA + p["soff_a"] * self.lnFF), 0.003, 3.0)
+            po = np.clip(self.op.rayleigh_weights(so), 1e-300, None)[:, None, :]
+        else:
+            po = np.clip(self.op.rayleigh_weights(p["sigma_off"]), 1e-300, None)
         A0 = np.log(max(1 - p["f_mis"], 1e-300)) - 0.5 * chi[..., 0] - 0.5 * ld
         A1 = np.logaddexp.reduce(np.log(max(p["f_mis"], 1e-300)) + np.log(po) - 0.5 * chi[..., 1:], axis=-1) - 0.5 * ld
         return np.log(np.clip(w, 1e-300, None)), A0, A1
@@ -704,6 +716,8 @@ def run(mode, selection, data, tag, timeout=None):
         names += ["c_corr", "c_ell"]
     if mode == "joint" and NUIS["on"]:
         names += ["m_shear", "dz_src"]
+    if mode == "joint" and MIS["scale"]:
+        names += ["soff_a", "soff_b"]
     if mode == "joint" and CONTAM["mode"] == "free":
         tiers = set(np.asarray(data["x"]["tier"]).tolist())
         names += [f"q{t}" for t in (95, 90, 80, 0) if t in tiers]
@@ -717,7 +731,7 @@ def run(mode, selection, data, tag, timeout=None):
     pr = Prior()
     for n in names:
         pr.add_parameter(n, dist=PRI[n])
-    p0 = dict(alpha=0.3, beta=1.1, gamma=0.0, sig_int=0.2, f_mis=0.4, sigma_off=0.2, c_corr=5.0, c_ell=3.7, m_shear=0.0, dz_src=0.0)
+    p0 = dict(alpha=0.3, beta=1.1, gamma=0.0, sig_int=0.2, f_mis=0.4, sigma_off=0.2, c_corr=5.0, c_ell=3.7, m_shear=0.0, dz_src=0.0, soff_a=0.0, soff_b=0.0)
     if mode == "twostep" and selection == "det":
         return
     t = time.time(); [L.loglike(p0) for _ in range(3)]
@@ -774,6 +788,7 @@ if __name__ == "__main__":
     ap.add_argument("--stacks", default="", help="stack layout tag (measurement/subset_<subset>_<TAG>, from build_escale_stacks.py --out-tag)")
     ap.add_argument("--min-n", type=int, default=50, help="forward: smallest stack used")
     ap.add_argument("--mis", default="mean", choices=["mean", "latent"], help="miscentring: averaged profile, or per-cluster latent state (step B)")
+    ap.add_argument("--soff-scaling", action="store_true", help="step B': sigma_off,c = sigma_off [D_A(z)/D_A(0.18)]^soff_b [(dF/F)/0.28]^soff_a (needs --mis latent)")
     ap.add_argument("--nuisance", action="store_true", help="free shear calibration m and source-redshift shift dz (joint)")
     ap.add_argument("--cov", default="diag", choices=["diag", "lss", "lssint"], help="joint covariance: galaxy bootstrap only, + B L(z) B (step A), + Gruen+15 intrinsic (step D)")
     ap.add_argument("--bin-lik", default="sh", choices=["sh", "gauss"],
@@ -795,6 +810,7 @@ if __name__ == "__main__":
     COV["mode"] = a.cov
     NUIS["on"] = a.nuisance
     MIS["mode"] = a.mis
+    MIS["scale"] = a.soff_scaling
     if a.nuisance and (a.mode != "joint" or a.data or a.inject):
         raise SystemExit("--nuisance: joint fit of the real data only")
     if a.cov != "diag" and (a.mode != "joint" or a.data or a.inject):
@@ -813,7 +829,7 @@ if __name__ == "__main__":
     tag = (f"{a.mode}_{a.selection}_{a.subset}" + (f"_inj{a.inject[0]}s{a.inject[1]}" + ("hB" if a.template_half == "A" else "") if a.inject else "")
            + (f"_cont{a.contam}" + ("A" if a.template_half == "A" else "") + ("pop" if a.chance == "population" else "") + ("qlx" if a.q_lx else "") + (f"q{a.q_flat:g}" if a.q_flat is not None else "") + ("mis" if a.chance_mis else "")
               if a.contam != "none" else "") + "".join(f"_fix{k}{v:g}" for k, v in sorted(FIX.items())) + "".join(f"_gp{k}{m:g}_{g:g}" for k, (m, g) in sorted(GP.items())) + (f"_st{a.stacks}" if a.stacks else "")
-           + (f"_minn{a.min_n}" if a.min_n != 50 else "") + ("_gaussbins" if a.bin_lik == "gauss" and a.cov == "diag" else "") + (f"_{a.cov}" if a.cov != "diag" else "") + ("_nuis" if a.nuisance else "") + ("_mislat" if a.mis == "latent" else "") + (f"_{a.tag}" if a.tag else ""))
+           + (f"_minn{a.min_n}" if a.min_n != 50 else "") + ("_gaussbins" if a.bin_lik == "gauss" and a.cov == "diag" else "") + (f"_{a.cov}" if a.cov != "diag" else "") + ("_nuis" if a.nuisance else "") + ("_mislat" if a.mis == "latent" else "") + ("_soffzf" if a.soff_scaling else "") + (f"_{a.tag}" if a.tag else ""))
     if a.boot:
         if a.mode != "joint":
             raise SystemExit("--boot is for the joint fit")
