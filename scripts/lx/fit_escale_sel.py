@@ -50,7 +50,8 @@ BINLIK = {"mode": "sh"}
 COV = {"mode": "diag"}     # --cov: diag (galaxy bootstrap only), lss (+ B L(z) B, step A), lssint (+ Gruen+15 intrinsic terms, step D)
 LSS_MODEL = os.environ.get("ESCALE_LSS", f"{D}/y6/lss_cov/lss_cov_model.json")
 DZR = os.environ.get("ESCALE_DZR", f"{D}/y6/dz_response.npz")   # dz_response.py: d ln DS_meas / d dz per cluster and bin
-NUIS = {"on": False}       # --nuisance: shear calibration m and common source-redshift shift dz (joint)
+NUIS = {"on": False}
+MIS = {"mode": "mean"}     # --mis: mean (averaged miscentred profile) or latent (step B: per-cluster centring state, offset grid)       # --nuisance: shear calibration m and common source-redshift shift dz (joint)
 INTR = os.environ.get("ESCALE_INTR", f"{D}/y6/intrinsic_cov/intrinsic_tables.npz")   # intrinsic_cov_tables.py (step D)
 PIV = lx.Pivots(43.26, 14.1, 0.18)
 GRID = np.linspace(11.8, 15.8, 61)
@@ -166,7 +167,7 @@ def load_real(subset):
                     np.where(np.asarray(cat["P80"], bool), 80, 0)))      # highest flag; never 0 in the real sample
     xdata["tier"] = tier
     return dict(x={k: v[keep] for k, v in xdata.items()}, joint={k: (v[keep] if k != "R" else v) for k, v in joint.items()},
-                stacks=stacks, K16=K16, R16=R16, keep=keep, N=int(keep.sum()))
+                stacks=stacks, K16=K16, R16=R16, keep=keep, N=int(keep.sum()), ids=np.asarray(cat["ID"])[keep])
 
 
 def load_mock(path):
@@ -361,6 +362,11 @@ def chance_population(half="all"):
 
 
 # ── likelihoods ──────────────────────────────────────────────────────────────
+def xc_cosmo():
+    import xlensing.cosmo as xc
+    return xc.cosmology
+
+
 def lss_matrix(z, R):
     """Smooth large-scale-structure covariance L(z_c) (N,B,B) of individual profiles, before boost (lss_cov_model.py)."""
     J = json.load(open(LSS_MODEL)); p = J["params_f0"]
@@ -422,6 +428,17 @@ class Joint:
             self.mp = make_prior(selection)
         self.N = len(self.x["z"])
         self.rdz = j.get("rdz") if NUIS["on"] else None
+        self.latent = MIS["mode"] == "latent"
+        if self.latent:   # step B: profiles at fixed offsets (offset_profiles.py), Rayleigh weights per offset cell
+            if self.det or COV["mode"] == "diag" or CONTAM["mode"] != "none":
+                raise SystemExit("--mis latent: needs --cov lss or lssint, selection A/AB, no --contam")
+            import offset_profiles as op
+            self.op = op
+            Zr = np.repeat(self.x["z"], len(GRID)); LMr = np.tile(GRID, self.N)
+            cc = lx.diemer19_c200c(LMr, Zr); rc = xc_cosmo().critical_density(Zr).to_value("Msun/Mpc3")
+            off = op.offset_tables(10 ** LMr, cc, rc, np.asarray(j["R"]))                               # (O, N*K, B)
+            self.off = np.ascontiguousarray(off.reshape(len(op.OFFS), self.N, len(GRID), -1).transpose(1, 2, 0, 3))   # (N,K,O,B)
+            print(f"--mis latent: {len(op.OFFS)} offsets {op.OFFS[0]:.3f}-{op.OFFS[-1]:.1f} Mpc + centred", flush=True)
         self.contam = CONTAM["mode"] != "none" and not self.det
         if self.contam:
             llx = self.x["logLx_obs"] - np.log10(lx.efunc(self.x["z"])) - 43.2
@@ -468,6 +485,31 @@ class Joint:
             return np.clip(qt * self.q_shape, 1e-3, 0.95) if CONTAM["qlx"] else qt
         return self.q_fixed
 
+    def _latent_terms(self, p, w):
+        """Step B.  Per cluster and grid mass: ln w_ck, and the log-likelihood terms of the centred state, A0 = ln(1 - f) + ln N(d; mu_cen),
+        and of the miscentred states, A1 = ln sum_o f p_o(sigma_off) N(d; mu_o), with N the Gaussian of covariance C_ck."""
+        sc = 1.0 if self.rdz is None else ((1 + p["m_shear"]) * (1 + self.rdz * p["dz_src"]))[:, None, None, :]
+        D = np.concatenate([(self.cen + self.th)[:, :, None, :], self.off + self.th[:, :, None, :]], axis=2) * sc   # (N,K,1+O,B)
+        r = (self.d0[:, None, None, :] - D) * self.ok[:, None, None, :]
+        if self.intr:
+            C = self.Cb + self.Ic + p["c_ell"] * self.Ie + p["c_corr"] * self.bT
+            sg, ld = np.linalg.slogdet(C)
+            if np.any(sg <= 0):
+                ld = np.where(sg > 0, ld, np.inf)
+            chi = np.sum(r * np.swapaxes(np.linalg.solve(C, np.swapaxes(r, 2, 3)), 2, 3), -1)          # (N,K,1+O)
+        else:
+            chi = np.sum(r * (r @ self.Ci[:, None, None]), -1); ld = 0.0
+        po = np.clip(self.op.rayleigh_weights(p["sigma_off"]), 1e-300, None)
+        A0 = np.log(max(1 - p["f_mis"], 1e-300)) - 0.5 * chi[..., 0] - 0.5 * ld
+        A1 = np.logaddexp.reduce(np.log(max(p["f_mis"], 1e-300)) + np.log(po) - 0.5 * chi[..., 1:], axis=-1) - 0.5 * ld
+        return np.log(np.clip(w, 1e-300, None)), A0, A1
+
+    def p_mis(self, p):
+        """Posterior probability that each cluster is miscentred, at parameters p (mass marginalised)."""
+        lw, A0, A1 = self._latent_terms(p, weights(self.mp, self.x, p))
+        L0 = np.logaddexp.reduce(lw + A0, axis=1); L1 = np.logaddexp.reduce(lw + A1, axis=1)
+        return np.exp(L1 - np.logaddexp(L0, L1))
+
     def loglike(self, p):
         if self.det:
             lm = lx.mass_from_lx(self.x["logLx_obs"], self.x["z"], p["alpha"], p["beta"], p["gamma"], PIV)
@@ -478,6 +520,11 @@ class Joint:
             w = np.ones((self.N, 1))
         else:
             w = weights(self.mp, self.x, p)
+            if self.latent:
+                lw, A0, A1 = self._latent_terms(p, w)
+                lg = np.logaddexp.reduce(lw + np.logaddexp(A0, A1), axis=1)
+                tot = float(np.sum(lg)) + self.lnorm
+                return tot if np.isfinite(tot) else -np.inf
             ds = (1 - p["f_mis"]) * self.cen + p["f_mis"] * mis_at(self.mis, p["sigma_off"]) + self.th     # (N,K,B)
         if self.rdz is not None:   # measured = (1 + m)(1 + r dz) x true
             ds = ds * ((1 + p["m_shear"]) * (1 + self.rdz * p["dz_src"]))[:, None, :]
@@ -687,6 +734,12 @@ def run(mode, selection, data, tag, timeout=None):
     np.savez(f"{OUT}/{tag}.npz", samples=X, weights=w, log_l=ll, param_order=np.array(names), log_z=smp.log_z, log_norm=getattr(L, "lnorm", 0.0), cov=COV["mode"],
              n_clusters=data["N"], selection=selection, mode=mode, opt=json.dumps(OPT), contam=json.dumps(CONTAM))
     print(f"{tag}: done in {(time.time() - t0) / 60:.1f} min", flush=True)
+    if getattr(L, "latent", False):   # per-cluster posterior probability of being miscentred, averaged over 200 posterior draws
+        rg = np.random.default_rng(5); ix = rg.choice(len(w), 200, p=w)
+        P = np.mean([L.p_mis({**dict(zip(names, X[i])), **FIX}) for i in ix], 0)
+        np.savez(f"{OUT}/{tag}_pmis.npz", p_mis=P, ids=np.asarray(data.get("ids", np.arange(data["N"]))))
+        print(f"  P(miscentred) per cluster: median {np.median(P):.2f}, 16-84% {np.percentile(P, 16):.2f}-{np.percentile(P, 84):.2f}, "
+              f"> 0.9: {np.sum(P > 0.9)}, < 0.1: {np.sum(P < 0.1)} of {len(P)}", flush=True)
     for j, n in enumerate(names):
         o = np.argsort(X[:, j]); lo, me, hi = np.interp([.16, .5, .84], np.cumsum(w[o]), X[o, j])
         print(f"  {n:10s} {me:+.3f} +{hi - me:.3f}/-{me - lo:.3f}", flush=True)
@@ -720,6 +773,7 @@ if __name__ == "__main__":
     ap.add_argument("--chance-mis", action="store_true", help="forward dilution: chance profile miscentred like genuine clusters")
     ap.add_argument("--stacks", default="", help="stack layout tag (measurement/subset_<subset>_<TAG>, from build_escale_stacks.py --out-tag)")
     ap.add_argument("--min-n", type=int, default=50, help="forward: smallest stack used")
+    ap.add_argument("--mis", default="mean", choices=["mean", "latent"], help="miscentring: averaged profile, or per-cluster latent state (step B)")
     ap.add_argument("--nuisance", action="store_true", help="free shear calibration m and source-redshift shift dz (joint)")
     ap.add_argument("--cov", default="diag", choices=["diag", "lss", "lssint"], help="joint covariance: galaxy bootstrap only, + B L(z) B (step A), + Gruen+15 intrinsic (step D)")
     ap.add_argument("--bin-lik", default="sh", choices=["sh", "gauss"],
@@ -740,6 +794,7 @@ if __name__ == "__main__":
     BINLIK["mode"] = a.bin_lik
     COV["mode"] = a.cov
     NUIS["on"] = a.nuisance
+    MIS["mode"] = a.mis
     if a.nuisance and (a.mode != "joint" or a.data or a.inject):
         raise SystemExit("--nuisance: joint fit of the real data only")
     if a.cov != "diag" and (a.mode != "joint" or a.data or a.inject):
@@ -758,7 +813,7 @@ if __name__ == "__main__":
     tag = (f"{a.mode}_{a.selection}_{a.subset}" + (f"_inj{a.inject[0]}s{a.inject[1]}" + ("hB" if a.template_half == "A" else "") if a.inject else "")
            + (f"_cont{a.contam}" + ("A" if a.template_half == "A" else "") + ("pop" if a.chance == "population" else "") + ("qlx" if a.q_lx else "") + (f"q{a.q_flat:g}" if a.q_flat is not None else "") + ("mis" if a.chance_mis else "")
               if a.contam != "none" else "") + "".join(f"_fix{k}{v:g}" for k, v in sorted(FIX.items())) + "".join(f"_gp{k}{m:g}_{g:g}" for k, (m, g) in sorted(GP.items())) + (f"_st{a.stacks}" if a.stacks else "")
-           + (f"_minn{a.min_n}" if a.min_n != 50 else "") + ("_gaussbins" if a.bin_lik == "gauss" and a.cov == "diag" else "") + (f"_{a.cov}" if a.cov != "diag" else "") + ("_nuis" if a.nuisance else "") + (f"_{a.tag}" if a.tag else ""))
+           + (f"_minn{a.min_n}" if a.min_n != 50 else "") + ("_gaussbins" if a.bin_lik == "gauss" and a.cov == "diag" else "") + (f"_{a.cov}" if a.cov != "diag" else "") + ("_nuis" if a.nuisance else "") + ("_mislat" if a.mis == "latent" else "") + (f"_{a.tag}" if a.tag else ""))
     if a.boot:
         if a.mode != "joint":
             raise SystemExit("--boot is for the joint fit")
