@@ -6,11 +6,9 @@
    the NFW profile and the Diemer & Joyce concentration at z = 0.18, to compare with the literature's M500c.  Our f_gas is
    inside the L_X-based aperture r500,X, the literature's inside r500 of the total mass.
 2. f_gas against redshift: binned means and population fits.
-3. The redshift slope f_z of each posterior draw of the scaling relation against that draw's gamma, with the eRASS1 prior on
-   gamma (Pederneiras et al. 2025: 0.00 +- 0.79).
-4. Redshift slopes of the gas fraction at fixed mass, f_gas ∝ (1+z)^f_z: ours (flat gamma prior of the joint fit, and the
-   40 draws reweighted by the eRASS1 gamma prior; the joint fit's gamma prior is flat, so the reweighting is the ratio of
-   priors) against the literature.  E(z)^x is converted to (1+z)^{0.60 x}, the mean of dlnE/dln(1+z) over 0.08 < z < 0.25.
+3. The redshift slope f_z of each posterior draw of the scaling relation against that draw's gamma.
+4. Redshift slopes of the gas fraction at fixed mass, f_gas ∝ (1+z)^f_z: ours (pooled over the joint-fit draws; gamma is
+   constrained by the joint fit itself, no external prior) against the literature.  E(z)^x is converted to (1+z)^{0.60 x}, the mean of dlnE/dln(1+z) over 0.08 < z < 0.25.
    Values checked against the papers (2026-12-06); simulations as quoted by Akino et al. 2022, Sect. 4.3.3.
 usage: python plot_fgas.py FGAS_DIR OUT_DIR
 """
@@ -104,24 +102,14 @@ style(ax); ax.legend(fontsize=8, frameon=False, loc="upper left")
 ax.set_title("Gas fraction against redshift (points: tertiles of redshift, all masses)", fontsize=9.5, color=INK)
 fig.savefig(f"{OUTD}/fgas_z.png", dpi=160); plt.close(fig)
 
-# ── f_z with the eRASS1 gamma prior (draws reweighted by the ratio of priors) ──
-GPRI = (0.0, 0.79)
+# ── pooled f_z of each set (the joint fit constrains gamma itself: no external prior) ──
 FZ = {}
 for lab, dr, col, mk, ls in RUNS:
-    d = np.load(f"{dr}/fgas_p95.npz", allow_pickle=True); X, w, G = d["pop_samples"], d["pop_weights"], d["gamma_draws"]; N = len(G)
-    lab_ = np.minimum(((np.cumsum(w) - w) * N + 1e-9).astype(int), N - 1)   # samples are pooled in draw order, 1/N weight each
-    assert np.allclose(np.bincount(lab_, w, minlength=N), 1 / N, atol=1e-6)
-    a = np.exp(-0.5 * ((G - GPRI[0]) / GPRI[1]) ** 2)
-    FZ[lab] = dict(flat=wq(X[:, 2], w, [0.16, 0.5, 0.84]).tolist(), erass1=wq(X[:, 2], w * a[lab_], [0.16, 0.5, 0.84]).tolist(),
-                   fM_erass1=wq(X[:, 1], w * a[lab_], [0.16, 0.5, 0.84]).tolist(), f0_erass1=wq(X[:, 0], w * a[lab_], [0.16, 0.5, 0.84]).tolist(),
-                   ess_draws=float(a.sum() ** 2 / (a ** 2).sum()), n=int(json.load(open(f"{dr}/fgas_p95.json"))["n_usable"]))
-    print(lab, {k: np.round(v, 3).tolist() if isinstance(v, list) else round(v, 1) for k, v in FZ[lab].items()})
-json.dump(FZ, open(f"{FD}/fgas_fz_gamma_prior.json", "w"), indent=1)
+    d = np.load(f"{dr}/fgas_p95.npz", allow_pickle=True)
+    FZ[lab] = dict(fz=wq(d["pop_samples"][:, 2], d["pop_weights"], [0.16, 0.5, 0.84]).tolist(), n=int(json.load(open(f"{dr}/fgas_p95.json"))["n_usable"]))
 
 # ── 3. f_z against gamma per draw ────────────────────────────────────────────
 fig, ax = plt.subplots(figsize=(5.6, 4.4), constrained_layout=True)
-ax.axvspan(GPRI[0] - GPRI[1], GPRI[0] + GPRI[1], color=MUTED, alpha=0.12, lw=0)
-ax.text(GPRI[0], -2.35, "eRASS1 prior on $\\gamma$\n(Pederneiras+25, 68%)", ha="center", va="bottom", fontsize=7.5, color=MUTED)
 for lab, dr, col, mk, ls in RUNS:
     d = np.load(f"{dr}/fgas_p95.npz", allow_pickle=True)
     r = np.corrcoef(d["gamma_draws"], d["fz_draw_median"])[0, 1]
@@ -139,8 +127,7 @@ rows = []
 for lab, dr, col, mk, ls in RUNS:
     nm = "all usable" if lab.startswith("all") else "mass sd < 0.2 dex"
     q = FZ[lab]
-    rows.append((f"this work, {nm} ({q['n']}): flat prior on $\\gamma$", q["flat"][1], q["flat"][1] - q["flat"][0], q["flat"][2] - q["flat"][1], col, mk, "0.08–0.25"))
-    rows.append((f"this work, {nm} ({q['n']}): eRASS1 prior on $\\gamma$", q["erass1"][1], q["erass1"][1] - q["erass1"][0], q["erass1"][2] - q["erass1"][1], col, mk, "0.08–0.25"))
+    rows.append((f"this work, {nm} ({q['n']})", q["fz"][1], q["fz"][1] - q["fz"][0], q["fz"][2] - q["fz"][1], col, mk, "0.08–0.25"))
 rows += [
     ("Akino+22, HSC-XXL (136; WL)", 0.39 * CE, 0.32 * CE, 0.33 * CE, OBS, "D", "0–1"),
     ("Chiu+22, eFEDS (434; HSC WL)", 0.32, 0.61, 0.59, OBS, "D", "0.01–1.3"),
@@ -150,16 +137,15 @@ rows += [
     ("cosmo-OWLS (Le Brun+17)*", 0.576 * CE, 0.066 * CE, 0.066 * CE, SIM, "^", ""),
 ]
 fig, ax = plt.subplots(figsize=(8.2, 5.0), constrained_layout=True)
-yy = np.arange(len(rows))[::-1].astype(float); yy[:4] += 0.6                 # gap between our rows and the literature
+yy = np.arange(len(rows))[::-1].astype(float); yy[:2] += 0.6                 # gap between our rows and the literature
 ax.axvline(0, color=MUTED, lw=1)
 for y, (lab, v, lo, hi, col, mk, zr) in zip(yy, rows):
-    filled = "eRASS1" not in lab
-    ax.errorbar(v, y, xerr=[[lo], [hi]], fmt=mk, color=col, mfc=col if filled else "white", mec=col, mew=1.8, ms=8, lw=2, capsize=0)
+    ax.errorbar(v, y, xerr=[[lo], [hi]], fmt=mk, color=col, mec=col, mew=1.8, ms=8, lw=2, capsize=0)
     ax.text(5.3, y, zr, va="center", ha="right", fontsize=8, color=MUTED)
 ax.text(5.3, yy[0] + 0.75, "redshift range", va="center", ha="right", fontsize=8, color=MUTED); ax.set_ylim(yy[-1] - 0.6, yy[0] + 1.1)
 ax.set_yticks(yy); ax.set_yticklabels([r[0] for r in rows], fontsize=8.5, color=INK); ax.set_xlim(-2.2, 5.4)
 ax.set_xlabel(r"$f_z$ in $f_{\rm gas}\propto(1+z)^{f_z}$ at fixed mass", color=INK)
 style(ax); ax.grid(axis="y", visible=False)
-fig.suptitle("Redshift slope of the gas fraction at fixed mass (open symbols: eRASS1 prior on $\\gamma$; *simulations)", fontsize=9.5, color=INK)
+fig.suptitle("Redshift slope of the gas fraction at fixed mass (*simulations)", fontsize=9.5, color=INK)
 fig.savefig(f"{OUTD}/fgas_fz_literature.png", dpi=160); plt.close(fig)
 print("wrote", OUTD)
