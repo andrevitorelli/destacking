@@ -24,6 +24,10 @@ dependencies = [
     "matplotlib",
 ]
 
+[project.optional-dependencies]
+# paper 1.1 revision, DES Y6 measurement and covariance tables (paper_1_1/revision): pip install -e ".[y6]"
+y6 = ["healpy", "healsparse", "pyccl"]
+
 # Two dependencies are not on PyPI, so they cannot be plain PEP 508 entries
 # above -- install both separately before using the boost-correction path
 # (destacking.simulation, prepare_real_data.py, wazp_stacked_analysis.py,
