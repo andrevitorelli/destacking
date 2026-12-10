@@ -22,8 +22,9 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from mdet_weights import SRC, cell_index
+from destacking.paths import Y6_PRODUCTS
 
-PROD = "/scratch/andrezvitorelli/data/des_y6_products"
+PROD = Y6_PRODUCTS                      # $DES_Y6_PRODUCTS
 NSIDE = 64
 
 

@@ -1,0 +1,154 @@
+"""Maximum-likelihood fit of one sim_y6.py realisation with the full latent_engine model (paper 1.1 referee response).
+
+Model: forward richness relation (a, b, b_z, sig_lnlam) with the halo mass function; SNR >= 3 selection with rho_snr;
+gap-mass link rho_dm (gap rank among the simulated sample's own clusters of similar richness and redshift, as on real
+data); concentration power law (c0, alpha_cm, beta_cm, gamma_cm) with exact log-normal scatter sig_lnc (6 Gauss-Hermite
+nodes); latent miscentring (f_mis, sigma_off, s_off).  Richness error at the true richness, integrated over it
+(--rich-err het, default from 2026-12-09; "fixed" = the error at the measured richness, as before).  Quadrature: 8 Gauss-Hermite mass nodes, split offset rule with 2
+nodes per segment (DES-like setting of 2026-12-08).
+
+Optimiser: L-BFGS-B on parameters scaled by WIDTH, central finite-difference gradients evaluated in parallel (one worker
+per stencil point); then the Hessian by central differences at the optimum, also in parallel; errors = sqrt(diag H^-1).
+usage: python fit_sim_y6.py SIM_NPZ OUT_JSON [--ncpu 32] [--fix k=v,...] [--start truth|generic]
+"""
+import argparse, json, os, sys, time
+import multiprocessing as mp
+import numpy as np
+from scipy import optimize, stats
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import latent_engine as E
+
+NAMES = ["a", "b", "b_z", "sig_lnlam", "rho_snr", "rho_dm", "c0", "alpha_cm", "beta_cm", "gamma_cm", "sig_lnc",
+         "f_mis", "sigma_off", "s_off"]
+WIDTH = dict(a=0.01, b=0.03, b_z=0.1, sig_lnlam=0.02, rho_snr=0.1, rho_dm=0.03, c0=0.02, alpha_cm=0.03, beta_cm=0.1,
+             gamma_cm=0.02, sig_lnc=0.05, f_mis=0.05, sigma_off=0.03, s_off=0.1)
+BOUNDS = dict(a=(0.8, 2.5), b=(0.3, 2.0), b_z=(-3, 3), sig_lnlam=(0.01, 1.0), rho_snr=(0.0, 0.95), rho_dm=(-0.95, 0.95),
+              c0=(0.0, 1.2), alpha_cm=(-1, 1), beta_cm=(-3, 3), gamma_cm=(-1, 1), sig_lnc=(0.01, 1.0), f_mis=(0.01, 0.95),
+              sigma_off=(0.02, 1.5), s_off=(-2, 2))
+GENERIC = dict(a=1.5, b=1.0, b_z=0.0, sig_lnlam=0.3, rho_snr=0.3, rho_dm=0.0, c0=0.6, alpha_cm=0.0, beta_cm=0.0,
+               gamma_cm=0.0, sig_lnc=0.3, f_mis=0.3, sigma_off=0.3, s_off=0.0)
+QUAD = ("gh", 8, "split", 2)
+ENG = None; FIXED = {}; FREE = []; SC = None; X0 = None
+
+
+def gap_rank(z, l, dm, k=400):
+    from sklearn.neighbors import NearestNeighbors
+    X = np.c_[(l - l.mean()) / l.std(), (z - z.mean()) / z.std()]
+    idx = NearestNeighbors(n_neighbors=k).fit(X).kneighbors(X, return_distance=False)
+    F = ((dm[idx] < dm[:, None]).sum(1) + 0.5 * (dm[idx] == dm[:, None]).sum(1)) / k
+    return stats.norm.ppf(np.clip(F, 0.5 / k, 1 - 0.5 / k))
+
+
+def theta(x):
+    th = dict(zip(FREE, x * SC + X0)); th.update(FIXED); return th
+
+
+def nll(x):
+    return -float(ENG.loglike(theta(np.asarray(x))))
+
+
+def main():
+    global ENG, FIXED, FREE, SC, X0
+    ap = argparse.ArgumentParser(); ap.add_argument("sim"); ap.add_argument("out"); ap.add_argument("--ncpu", type=int, default=32)
+    ap.add_argument("--fix", default=""); ap.add_argument("--start", default="truth", choices=["truth", "generic"])
+    ap.add_argument("--chunk", type=int, default=1000); ap.add_argument("--binavg", type=int, default=4)
+    ap.add_argument("--osplit", type=int, default=2)
+    ap.add_argument("--rich-err", default="het", choices=["het", "fixed"])   # richness error at the true richness (2026-12-09)
+    ap.add_argument("--start-seed", type=int, default=None, help="seed of the random start around the truth (reproducible)")
+    ap.add_argument("--start-from", default=None, help="restart L-BFGS-B from the optimum of an earlier fit json (same method)")
+    a = ap.parse_args(); t0 = time.perf_counter()
+    x = np.load(a.sim); truth = json.loads(str(x["truth"]))
+    gy = gap_rank(x["z"], x["l"], x["dm"])
+    ENG = E.Engine(x["z"], x["l"], x["e"], x["dm"], x["R"], x["d"], x["C"], mass_quad=QUAD[0], K=QUAD[1], off_quad=QUAD[2], O=a.osplit,
+                   chunk=a.chunk, cscatter="gh6", snr_model=os.path.join(HERE, "wazp_snr_model.json"), gap_y=gy, binavg=a.binavg,
+                   rich_err=a.rich_err)
+    FIXED = {k: float(v) for k, v in (kv.split("=") for kv in a.fix.split(",") if kv)}
+    FREE = [k for k in NAMES if k not in FIXED]
+    SC = np.array([WIDTH[k] for k in FREE]); X0 = np.array([truth[k] if a.start == "truth" else GENERIC[k] for k in FREE])
+    bnds = [((BOUNDS[k][0] - x0) / w, (BOUNDS[k][1] - x0) / w) for k, x0, w in zip(FREE, X0, SC)]
+    rng = np.random.default_rng(abs(hash(a.sim)) % 2 ** 31 if a.start_seed is None else a.start_seed)
+    xs = np.clip(rng.normal(0, 1, len(FREE)) if a.start == "truth" else np.zeros(len(FREE)), [b[0] for b in bnds], [b[1] for b in bnds])
+    if a.start_from:
+        prev = json.load(open(a.start_from))["best"]
+        xs = np.clip(np.array([(prev[k] - x0) / w for k, x0, w in zip(FREE, X0, SC)]), [b[0] for b in bnds], [b[1] for b in bnds])
+    P = len(FREE); h = 0.2; ncall = [0]; it = [0]
+    print(f"N={ENG.N}, free {FREE}, fixed {FIXED}, start {a.start}; engine ready [{time.perf_counter() - t0:.0f}s]", flush=True)
+    with mp.get_context("fork").Pool(min(a.ncpu, 2 * P + 1)) as pool:
+        def fg(xx):
+            pts = [xx] + [xx + s * h * np.eye(P)[j] for j in range(P) for s in (1, -1)]
+            v = np.array(pool.map(nll, pts)); ncall[0] += len(pts)
+            return v[0], np.array([(v[1 + 2 * j] - v[2 + 2 * j]) / (2 * h) for j in range(P)])
+
+        def cb(xx):
+            it[0] += 1; th = theta(xx)
+            print(f"iter {it[0]} calls {ncall[0]} t {time.perf_counter() - t0:.0f}s  " + " ".join(f"{k} {th[k]:+.4f}" for k in ("gamma_cm", "a", "b", "rho_dm")), flush=True)
+
+        r = optimize.minimize(fg, xs, jac=True, method="L-BFGS-B", bounds=bnds, callback=cb, options=dict(maxiter=400, ftol=1e-11, gtol=2e-3))
+        # Hessian (scaled parameters) by central differences at the optimum, over the parameters at least one step from
+        # their bounds (a parameter on a bound has no Gaussian error; reported in near_bound_no_error with error NaN)
+        hh = 0.5; xb = r.x
+        inner = [i for i, b in enumerate(bnds) if xb[i] - hh > b[0] and xb[i] + hh < b[1]]
+        Pf = P; P = len(inner); EYE = np.zeros((P, Pf)); EYE[np.arange(P), inner] = 1.0
+        pts = [xb]
+        for i in range(P):
+            for s in (1, -1):
+                pts.append(xb + s * hh * EYE[i])
+        pairs = [(i, j) for i in range(P) for j in range(i + 1, P)]
+        for i, j in pairs:
+            for si, sj in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+                pts.append(xb + hh * (si * EYE[i] + sj * EYE[j]))
+        v = np.array(pool.map(nll, pts)); ncall[0] += len(pts)
+    f0 = v[0]; H = np.zeros((P, P))
+    for i in range(P):
+        H[i, i] = (v[1 + 2 * i] + v[2 + 2 * i] - 2 * f0) / hh ** 2
+    o = 1 + 2 * P
+    for n_, (i, j) in enumerate(pairs):
+        pp, pm, mp_, mm = v[o + 4 * n_: o + 4 * n_ + 4]
+        H[i, j] = H[j, i] = (pp - pm - mp_ + mm) / (4 * hh ** 2)
+    err = np.full(Pf, np.nan); Cs = np.full((Pf, Pf), np.nan)
+    try:
+        Ci = np.linalg.inv(H); posdef = bool(np.all(np.linalg.eigvalsh(H) > 0))
+        Cs[np.ix_(inner, inner)] = Ci; err[inner] = np.sqrt(np.clip(np.diag(Ci), 0, None)) * SC[inner]
+    except np.linalg.LinAlgError:
+        posdef = False
+    P = Pf
+    best = theta(r.x)
+    # convergence check: Newton step from the final gradient to the peak, in units of each parameter's error, and the
+    # lnL still to gain (inner parameters only; bounded ones are at their constraint)
+    conv = {}
+    if np.all(np.isfinite(Cs[np.ix_(inner, inner)])):
+        g = np.asarray(r.jac)[inner]; step = -Ci @ g                                    # scaled units (nll gradient)
+        conv = dict(newton_step_over_sigma=dict(zip([FREE[i] for i in inner], (step / np.sqrt(np.diag(Ci))).tolist())),
+                    max_abs_newton_step_over_sigma=float(np.max(np.abs(step / np.sqrt(np.diag(Ci))))), dlnL_to_peak=float(0.5 * g @ Ci @ g))
+    # Laplace evidence with the flat priors BOUNDS (parameters within a step of a bound are left out of the Gaussian
+    # integral: laplace_complete False), and the Savage-Dickey Bayes factor for gamma_cm = 0 (Gaussian marginal)
+    lnprior = -sum(np.log(BOUNDS[k][1] - BOUNDS[k][0]) for k in FREE)
+    lnZ = None
+    if posdef:
+        Hp = H / np.outer(SC[inner], SC[inner])
+        lnZ = float(-r.fun + lnprior + 0.5 * len(inner) * np.log(2 * np.pi) - 0.5 * np.linalg.slogdet(Hp)[1])
+    sd = None
+    if "gamma_cm" in FREE and np.isfinite(err[FREE.index("gamma_cm")]):
+        gk, sk = best["gamma_cm"], err[FREE.index("gamma_cm")]
+        sd = float(-0.5 * (gk / sk) ** 2 - np.log(np.sqrt(2 * np.pi) * sk) + np.log(BOUNDS["gamma_cm"][1] - BOUNDS["gamma_cm"][0]))
+    res = dict(sim=a.sim, N=int(ENG.N), free=FREE, fixed=FIXED, best=best, err=dict(zip(FREE, err.tolist())), truth=truth,
+               cov_scaled=Cs.tolist(), scales=SC.tolist(), hessian_posdef=posdef, success=bool(r.success), message=str(r.message),
+               nit=int(r.nit), calls=ncall[0], seconds=time.perf_counter() - t0, lnL=float(-r.fun), max_abs_grad_scaled=float(np.max(np.abs(r.jac))),
+               on_bound=[k for k, v_, b in zip(FREE, r.x, bnds) if min(abs(v_ - b[0]), abs(v_ - b[1])) < 1e-3],
+               near_bound_no_error=[FREE[i] for i in range(Pf) if i not in inner], convergence=conv, lnZ_laplace=lnZ,
+               laplace_complete=bool(len(inner) == Pf), ln_B01_gamma_savage_dickey=sd, quad=QUAD, osplit=a.osplit, binavg=a.binavg, cscatter="gh6", rich_err=a.rich_err,
+               start_from=a.start_from, start=a.start, start_seed=a.start_seed,
+               start_point={k: float(x0 + w * v) for k, x0, w, v in zip(FREE, X0, SC, xs)})
+    json.dump(res, open(a.out, "w"), indent=1)
+    print("  ".join(f"{k} {best[k]:+.4f}±{e:.4f} (truth {truth[k]:+.4f})" for k, e in zip(FREE, err)), flush=True)
+    print(f"convergence: max Newton step {conv.get('max_abs_newton_step_over_sigma', float('nan')):.3f} sigma, lnL to peak "
+          f"{conv.get('dlnL_to_peak', float('nan')):.4f}; lnZ (Laplace{'' if len(inner) == Pf else ', incomplete'}) {lnZ}; "
+          f"ln B01(gamma_cm = 0) {sd}", flush=True)
+    print(f"DONE fit N={ENG.N}: gamma_cm {best['gamma_cm']:+.4f} ± {res['err'].get('gamma_cm', float('nan')):.4f} (truth {truth['gamma_cm']:+.4f}); "
+          f"success {r.success} ({r.message}); {ncall[0]} calls, {res['seconds'] / 60:.0f} min; Hessian pos.def. {posdef}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

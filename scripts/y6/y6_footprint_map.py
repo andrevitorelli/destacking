@@ -6,14 +6,16 @@ the mask.  Output: y6_jointmask_frac_nside4096.npz (pix: nested pixel ids with f
 This map replaces the DES Y3 source-count map in every footprint and coverage cut (y6_footprint.py).
 usage: python y6_footprint_map.py [OUT]
 """
+import os
 import sys
 import time
 
 import healsparse as hs
 import numpy as np
+from destacking.paths import Y6_PRODUCTS, Y6_RELEASE
 
-MASK = "/scratch/andrezvitorelli/github/DESY6/jointmask_DESY6_2024-06-04.hsp"
-OUT = sys.argv[1] if len(sys.argv) > 1 else "/scratch/andrezvitorelli/data/des_y6_products/y6_jointmask_frac_nside4096.npz"
+MASK = os.path.join(Y6_RELEASE, "jointmask_DESY6_2024-06-04.hsp")
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(Y6_PRODUCTS, "y6_jointmask_frac_nside4096.npz")
 NS_OUT = 4096
 
 t0 = time.time()

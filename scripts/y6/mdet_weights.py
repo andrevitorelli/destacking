@@ -1,6 +1,6 @@
 """DES Y6 metadetect: selection, per-cell shear weights and global response from the notomo file (2026-12-04).
 
-Recipe of Yamamoto et al. (arXiv:2501.05665, Sec. 4.1, 4.4, 4.5; saved in ~/destacking_data/des_y6_docs/):
+Recipe of Yamamoto et al. (arXiv:2501.05665, Sec. 4.1, 4.4, 4.5; the paper's reference list):
   * selection (applied identically to noshear, 1p, 1m, 2p, 2m): mdet_flags == 0, gauss_s2n > 10, gauss_T_ratio > 0.5,
     gauss_T < 20, g,r < 26.5, i < 24.7, z < 25.6 (mag = 30 - 2.5 log10 flux, pgauss fluxes), |g-r|, |r-i|, |i-z| < 5,
     mfrac < 0.1, junk cuts (kept: pgauss_T < 1.6 - 3.1 pgauss_T_err and (T gauss_T_err < 1 or T/gauss_T_err > 10));
@@ -16,13 +16,15 @@ The file has no `w` column (that is in the tomographic file), so w is rebuilt he
 usage: python mdet_weights.py [--nmax N] [--out FILE]      (nmax: only the first N rows of each variant, for tests)
 """
 import argparse
+import os
 import time
 
 import h5py
 import numpy as np
 from scipy.ndimage import gaussian_filter
+from destacking.paths import Y6_PRODUCTS, Y6_RELEASE
 
-SRC = "/scratch/andrezvitorelli/github/DESY6/metadetect_notomo2024-11-07.hdf5"
+SRC = os.path.join(Y6_RELEASE, "metadetect_notomo2024-11-07.hdf5")   # DES Y6 release ($DES_Y6_RELEASE)
 VARIANTS = ["noshear", "1p", "1m", "2p", "2m"]
 NB = 20
 SN_EDGES = np.logspace(1, 3, NB + 1)
@@ -63,7 +65,7 @@ def cell_index(s2n, tr):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--nmax", type=int, default=None)
-    ap.add_argument("--out", default="/scratch/andrezvitorelli/data/des_y6_products/mdet_weight_grid.npz")
+    ap.add_argument("--out", default=os.path.join(Y6_PRODUCTS, "mdet_weight_grid.npz"))
     ap.add_argument("--chunk", type=int, default=8_000_000)
     a = ap.parse_args()
     f = h5py.File(SRC, "r")

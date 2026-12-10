@@ -22,10 +22,11 @@ import h5py
 import healpy as hp
 import numpy as np
 from scipy.spatial import cKDTree
+from destacking.paths import Y6_PRODUCTS, Y6_RELEASE
 
-MD = "/scratch/andrezvitorelli/github/DESY6/metadetect_notomo2024-11-07.hdf5"
-GOLD = "/scratch/andrezvitorelli/github/DESY6/gold_2024-11-07.hdf5"
-OUT = "/scratch/andrezvitorelli/data/des_y6_products"
+MD = os.path.join(Y6_RELEASE, "metadetect_notomo2024-11-07.hdf5")
+GOLD = os.path.join(Y6_RELEASE, "gold_2024-11-07.hdf5")
+OUT = Y6_PRODUCTS
 NSIDE = 64
 MAXSEP = 1.0                                  # arcsec
 CHORD = 2 * np.sin(np.radians(MAXSEP / 3600) / 2)

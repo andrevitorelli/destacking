@@ -8,16 +8,16 @@ coverage(ra, dec, r_deg): fraction of the nside-512 pixels within r_deg that are
 inside the survey is ~0.86 (star/foreground holes, which the random-point boost accounts for), and the foreground mask
 can sit on a cluster centre.  Checked 2026-12-04: occupancy keeps 1561 of 3111 z-cut clusters, the exact masked
 fraction >= 0.8 only 1141.
-The map is looked for in $Y6_FOOTPRINT, then the Hypatia products folder, then ~/destacking_data/lx_splus_erosita_des.
+The map is looked for in $Y6_FOOTPRINT, then the Y6 products folder (destacking.paths.Y6_PRODUCTS), then DATA_ROOT/lx_splus_erosita_des.
 """
 import os
 
 import healpy as hp
 import numpy as np
+from destacking.paths import DATA_ROOT, Y6_PRODUCTS
 
 NAME = "y6_jointmask_frac_nside4096.npz"
-CANDIDATES = [os.environ.get("Y6_FOOTPRINT", ""), f"/scratch/andrezvitorelli/data/des_y6_products/{NAME}",
-              os.path.expanduser(f"~/destacking_data/lx_splus_erosita_des/{NAME}")]
+CANDIDATES = [os.environ.get("Y6_FOOTPRINT", ""), os.path.join(Y6_PRODUCTS, NAME), os.path.join(DATA_ROOT, "lx_splus_erosita_des", NAME)]
 R_CHECK, MIN_COVER, NSIDE_OCC = 3.0, 0.8, 512
 _M = {}
 

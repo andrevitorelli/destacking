@@ -17,10 +17,11 @@ import os
 
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator
+from destacking.paths import DATA_ROOT
 
 OFFS = np.geomspace(0.005, 6.0, 48)                                            # offset nodes [Mpc]: <~1% of the centred signal vs a 300-node grid
 _E = np.r_[0.0, np.sqrt(OFFS[1:] * OFFS[:-1]), np.inf]                         # cell edges
-CACHE = os.path.expanduser("~/destacking_data/lx_splus_erosita_des/offset_profile_table.npz")
+CACHE = os.environ.get("OFFSET_TABLE", os.path.join(DATA_ROOT, "lx_splus_erosita_des", "offset_profile_table.npz"))   # built on first use
 
 
 def rayleigh_weights(sigma):

@@ -9,10 +9,16 @@ Sources (build_sources.py tables), for each lens within RMAX = 5.3 Mpc:
   * Gaussian G(z) from (DNF_Z, DNF_ZSIGMA); effective inverse critical density
         <Sigma_crit^-1>_i = int_{z > z_min} G(z) Sigma_crit^-1(z_l, z) dz / int G(z) dz,
     z_min = 1.1 z_l + 0.2 (--margin b, main analysis) or z_l (--margin a, comparison);  sources with <Sigma_crit^-1> = 0 drop;
-  * estimator weight W_i = w_i <Sigma_crit^-1>_i^2 (w: rebuilt metadetect shear weight);
+  * response <Sigma_crit^-1>_full,i: the same integral over z > z_l (FIX 2026-12-09). A source whose true redshift lies in
+    z_l < z < z_min is still lensed, so its expected e_t is DeltaSigma <Sigma_crit^-1>_full, not <Sigma_crit^-1>; using the
+    margin-b value as the response biased DeltaSigma high by 4-10%, growing with z_l (paper11/zbias_check.py on a sim_y6
+    realisation: +4.6% at z < 0.3 to +9.9% at z 0.55-0.7). The margin-b value stays the numerator weight (down-weights
+    sources near the lens); for --margin a the two are identical;
+  * estimator weight W_i = w_i <Sigma_crit^-1>_i <Sigma_crit^-1>_full,i (w: rebuilt metadetect shear weight): the
+    denominator, so DeltaSigma = sum(w <S^-1> e_t) / sum W is unbiased;
   * e_t, e_x with xlensing's convention (verified on Y6: check_xlensing_convention.py).
 Outputs (OUT/<tag>/):
-  stakes.pkl   {cluster ID: (6, N) float32: Sigma_crit_eff = 1/<Sigma_crit^-1>, e_t, e_x, w, R [Mpc], M = 0} (noshear)
+  stakes.pkl   {cluster ID: (6, N) float32: Sigma_crit_eff = 1/<Sigma_crit^-1> (margin weight, NOT the response), e_t, e_x, w, R [Mpc], M = 0} (noshear)
   sums.npz     per lens and radial bin, on the 6-bin (joint) and 16-bin (stack) grids:
                  noshear: n, sum W, sum w <S^-1> e_t, sum w <S^-1> e_x, sum (w <S^-1>)^2      [clusters and randoms]
                  1p, 1m: sum W, sum W e1;  2p, 2m: sum W, sum W e2                               [clusters only]
@@ -37,10 +43,11 @@ from astropy.table import Table
 from scipy.interpolate import RegularGridInterpolator
 
 import xlensing.data as xd
+from destacking.paths import Y6_PRODUCTS
 
 trapz = getattr(np, "trapezoid", None) or np.trapz      # numpy 2 removed np.trapz
 
-PROD = "/scratch/andrezvitorelli/data/des_y6_products"
+PROD = Y6_PRODUCTS                      # build_sources.py tables ($DES_Y6_PRODUCTS)
 NSIDE = 64
 RMAX = 5.3
 COVER_R = 3.0
@@ -103,16 +110,17 @@ def binsum(R, vals, edges):
 
 
 def one_lens(ra, dec, zl, T, full):
-    rad = RMAX / da(zl); out = {}
+    """T = (weight table above z_min, response table above z_l)."""
+    rad = RMAX / da(zl); out = {}; Tw, Tr = T
     for v in (["noshear", "1p", "1m", "2p", "2m"] if full else ["noshear"]):
         S = G["src"][v]; rows = query(v, ra, dec, rad)
         if len(rows) == 0:
             out[v] = None; continue
         p = xd.equatorial_to_polar(np.radians(S["ra"][rows]), np.radians(S["dec"][rows]), np.radians(ra), np.radians(dec))
         sep, th = np.asarray(p["sep"]), np.asarray(p["theta"]) + np.pi / 2
-        inv = T(np.c_[S["z"][rows], np.log(np.clip(S["zsig"][rows], np.exp(LSG[0]), np.exp(LSG[-1])))])
-        k = (sep < rad) & (inv > 0)
-        R = sep[k] * da(zl); w = S["w"][rows][k]; iv = inv[k]; W = w * iv ** 2
+        xq = np.c_[S["z"][rows], np.log(np.clip(S["zsig"][rows], np.exp(LSG[0]), np.exp(LSG[-1])))]
+        inv = Tw(xq); k = (sep < rad) & (inv > 0)
+        R = sep[k] * da(zl); w = S["w"][rows][k]; iv = inv[k]; W = w * iv * Tr(xq[k])
         if v == "noshear":
             e1, e2 = S["e1"][rows][k], S["e2"][rows][k]; t = th[k]
             et = -e1 * np.cos(2 * t) - e2 * np.sin(2 * t); ex = -e1 * np.sin(2 * t) + e2 * np.cos(2 * t)
@@ -127,7 +135,7 @@ def one_lens(ra, dec, zl, T, full):
 
 def task(k):
     """Cluster k and its randoms (same redshift: one table)."""
-    zl = G["z"][k]; T = inv_table(zl, 1.1 * zl + 0.2 if G["margin"] == "b" else zl)
+    zl = G["z"][k]; Tr = inv_table(zl, zl); T = (inv_table(zl, 1.1 * zl + 0.2) if G["margin"] == "b" else Tr, Tr)
     res = []
     for i in np.flatnonzero(G["parent"] == k):
         res.append((i, G["cov"][i], one_lens(G["ra"][i], G["dec"][i], zl, T, G["type"][i] == 0)))

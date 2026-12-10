@@ -14,3 +14,8 @@ scripts/gamma_scan_outputs/
 !LICENSE
 !paper_1_1/campaign/*.sh
 !paper_1_1/campaign/*.csv
+!scripts/paper11/*.slurm
+!scripts/paper11/*.json
+!scripts/paper11/site_env.example.sh
+scripts/paper11/report_figs_*.py
+scripts/paper11/slurm_logs/
