@@ -2,7 +2,7 @@
 
 1. f_gas against mass: binned means and population fit for all usable clusters and for those with well-determined masses
    (posterior sd < 0.2 dex), with the literature (Eckert et al. 2016 lensing-calibrated XXL relation; Akino et al. 2022
-   HSC-XXL values as quoted by arXiv:2512.02954) and the cosmic baryon fraction.  Masses are converted from M200c to M500c with
+   HSC-XXL gas-mass relation, their Table 1; the catalogue's own gas fraction, review item 17) and the cosmic baryon fraction.  Masses are converted from M200c to M500c with
    the NFW profile and the Diemer & Joyce concentration at z = 0.18, to compare with the literature's M500c.  Our f_gas is
    inside the L_X-based aperture r500,X, the literature's inside r500 of the total mass.
 2. f_gas against redshift: binned means and population fits.
@@ -29,7 +29,8 @@ from destacking import lx
 FD, OUTD = sys.argv[1], sys.argv[2]; os.makedirs(OUTD, exist_ok=True)
 RUNS = [("all usable clusters", FD, "#257de0", "o", "-"), ("mass posterior sd < 0.2 dex", f"{FD}/sdmax0.2", "#f47230", "s", "--")]
 INK, MUTED, GRID = "#1f1f1f", "#6b6b6b", "#e6e6e6"
-FB = 0.0493 / 0.3153                                                      # Planck 2018 Omega_b / Omega_m
+FB = 0.0493 / 0.3153
+FCAT = json.load(open(os.path.join(FD, "fgas_review_diagnostics.json")))["catalogue"]["f_cat_median"] if os.path.exists(os.path.join(FD, "fgas_review_diagnostics.json")) else 0.107                                                      # Planck 2018 Omega_b / Omega_m
 mu = lambda x: np.log1p(x) - x / (1 + x)
 
 
@@ -74,8 +75,10 @@ for lab, dr, col, mk, ls in RUNS:
         ax.errorbar(x, y[1], yerr=[[y[1] - y[0]], [y[2] - y[1]]], fmt=mk, color=col, ms=8, mec="white", mew=1.5, capsize=0, lw=2, zorder=5)
 me = np.geomspace(1e13, 1e15, 50)
 ax.plot(me, 0.055 * (me / 1e14) ** 0.21, ":", color="#00b894", lw=2, label="Eckert et al. 2016 (XXL, lensing-calibrated)")
-ax.errorbar([10 ** 13.5, 10 ** 14.5], [0.054, 0.106], yerr=[0.010, 0.02], fmt="D", color="#f2a600", ms=7, mec="white", mew=1.2, lw=2,
-            label="Akino et al. 2022 (HSC-XXL), as quoted by arXiv:2512.02954")
+# Akino et al. 2022 Table 1: ln[M_g E / 1e12] = 1.95 + 1.29 ln[M500 E / 1e14]  ->  f_gas = 0.0703 (M500 / 1e14)^0.29 at z = 0
+ax.plot(me, 1e-2 * np.exp(1.95) * (me / 1e14) ** 0.29, "-.", color="#f2a600", lw=2, label="Akino et al. 2022 (HSC-XXL, lensing; their Table 1)")
+# the catalogue's own gas fraction: eSCALE M_gas over the M500 implied by its L_X-based r500 (fgas_review_diagnostics.py, item 17)
+ax.axhline(FCAT, color="#8e44ad", lw=1.4, ls=(0, (6, 3)), label=f"eSCALE catalogue: $M_{{\\rm gas}}$ / $M_{{500}}$ of its $r_{{500}}$ (median {FCAT:.3f})")
 ax.axhline(FB, color=MUTED, lw=1.2); ax.text(1.05e13, FB * 1.03, r"cosmic $\Omega_b/\Omega_m$ (Planck 2018)", color=MUTED, fontsize=8.5, va="bottom")
 ax.set_xscale("log"); ax.set_yscale("log"); ax.set_xlim(1e13, 1e15); ax.set_ylim(0.03, 0.25)
 ax.set_yticks([0.03, 0.05, 0.1, 0.2]); ax.set_yticklabels(["0.03", "0.05", "0.1", "0.2"]); ax.minorticks_off()
