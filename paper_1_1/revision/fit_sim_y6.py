@@ -111,6 +111,8 @@ def main():
     ap.add_argument("--cov", default="full", choices=["full", "shape"], help="full covariance (default) or shape noise only")
     ap.add_argument("--lss", default=None, help="L(z) model json (default destacking.lss.DEFAULT)")
     ap.add_argument("--intr", default=None, help="intrinsic tables (default OUT_Y6/cov/intrinsic_wazp.npz)")
+    ap.add_argument("--fit-budget", type=float, default=None,
+                    help="stop L-BFGS-B after this many seconds (then compute the Hessian), so a job cannot time out before writing")
     a = ap.parse_args(); t0 = time.perf_counter()
     x = np.load(a.sim); truth = json.loads(str(x["truth"]))
     gy = gap_rank(x["z"], x["l"], x["dm"])
@@ -147,6 +149,10 @@ def main():
         def cb(xx):
             it[0] += 1; th = theta(xx)
             print(f"iter {it[0]} calls {ncall[0]} t {time.perf_counter() - t0:.0f}s  " + " ".join(f"{k} {th[k]:+.4f}" for k in ("gamma_cm", "a", "b", "rho_dm")), flush=True)
+            json.dump(dict(best=th, iter=it[0], calls=ncall[0]), open(a.out + ".iter", "w"))   # restart point: --start-from OUT.iter
+            if a.fit_budget and time.perf_counter() - t0 > a.fit_budget:
+                print(f"fit budget {a.fit_budget:.0f}s reached: stopping L-BFGS-B at iter {it[0]}", flush=True)
+                raise StopIteration
 
         r = optimize.minimize(fg, xs, jac=True, method="L-BFGS-B", bounds=bnds, callback=cb, options=dict(maxiter=400, ftol=1e-11, gtol=2e-3))
         # Hessian (scaled parameters) by central differences at the optimum, over the parameters at least one step from
@@ -162,6 +168,7 @@ def main():
         for i, j in pairs:
             for si, sj in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
                 pts.append(xb + hh * (si * EYE[i] + sj * EYE[j]))
+        print(f"L-BFGS-B ended ({r.message}); Hessian: {len(pts)} points [{time.perf_counter() - t0:.0f}s]", flush=True)
         v = np.array(pool.map(nll, pts)); ncall[0] += len(pts)
     f0 = v[0]; H = np.zeros((P, P))
     for i in range(P):
