@@ -6,9 +6,10 @@ forward) and Y6-like sources (density, photo-z and weight distribution of the DE
 DES-Y3-like ones.  Each cluster is simulated alone: no neighbours, no masks, no cross-cluster correlations.
 
 Population (stage `population`, any machine; one realisation = one SEED):
-  * redshifts: those of the real WaZP clusters of the paper sample (NGALS > 25, z < 0.7, Delta m > 0), i.e. the sample's
-    redshift distribution (positions are only used by the non-default --sources y6 lensing mode);
-  * at each cluster's z: log10 M200c from the halo mass function (destacking.selection.Population, Tinker+08, as the
+  * redshifts (--z-model sim, default since 2026-12-11): drawn with the mass from p(z, M) ∝ dV/dz dn/dlogM over
+    Z_LO < z < Z_HI (0.05-0.70), then selected as below; a rejected cluster redraws both.  N = the real sample size.
+    (--z-model real: the real WaZP redshifts and positions of the paper sample, NGALS > 25, z < 0.7, Delta m > 0.)
+  * log10 M200c from the halo mass function (destacking.selection.Population, Tinker+08, as the
     likelihood), redrawn until the cluster passes the selection, so the sample is exactly P(M, lambda_hat | z, selected):
       log10 lambda      = a + b (logM - 14.3) + b_z log10[(1+z)/1.35] + N(0, sig_lnlam / ln 10)
       log10 lambda_hat  = log10 lambda + N(0, e),  e = 0.81 / sqrt(lambda) / ln 10   (WaZP NGALS_UNC relation)
@@ -65,7 +66,7 @@ Lensing (stage `lensing`, on a computing cluster: needs the Y6 source tables of 
 
 usage:
   python sim_y6.py population OUT_DIR SEED [--gamma G] [--truth truth.json] [--shapes bon15hydro|bon15|uniform] [--orient-eps EPS]
-                             [--u-model het|fixed] [--paired-rng]   (test options, 2026-12-10)
+                             [--u-model het|fixed] [--paired-rng]   (test options, 2026-12-10) [--z-model sim|real]
   python sim_y6.py lensing    OUT_DIR SEED [--ncpu 32] [--spherical] [--first N] [--test-noiseless] [--exact-z] [--shape-free]
                              [--lss JSON] [--intr NPZ] [--c-corr 1.4] [--no-cov-noise] [--sources synthetic|y6] [--density 7.9]
   -> OUT_DIR/pop_{SEED}.npz, OUT_DIR/sim_{SEED}.npz (engine inputs: z, l, e, dm, R, d, C + truth), "DONE ..." lines.
@@ -89,6 +90,7 @@ TRUTH = dict(a=np.log10(35.0), b=0.8, b_z=0.0, sig_lnlam=0.30, rho_snr=0.3, rho_
              c0=np.log10(4.0), alpha_cm=-0.10, beta_cm=-0.30, gamma_cm=0.0, sig_lnc=0.35,
              f_mis=0.35, sigma_off=0.39, s_off=0.4)
 MGRID = np.linspace(13.0, 15.9, 1161)
+Z_LO, Z_HI = 0.05, 0.70   # simulated cluster redshift range (sample cut z < 0.7; real sample minimum 0.057)
 DENSITY = 7.9     # synthetic sources per arcmin^2: median over interior NSIDE-64 pixels of the Y6 source table (small masks averaged in)
 
 
@@ -177,15 +179,27 @@ class FixedStream:
         return stats.beta.ppf(self.random(), a, b)
 
 
-def population(out, seed, truth, shapes="bon15hydro", eps=0.0, u_model="het", paired_rng=False):
+def population(out, seed, truth, shapes="bon15hydro", eps=0.0, u_model="het", paired_rng=False, z_model="sim"):
     sys.path.insert(0, HERE)
     from destacking import latent as E
     p = dict(TRUTH, **truth); rng = np.random.default_rng([20261209, seed])
-    S = real_sample(); N = len(S["ZPHOT"]); z = S["ZPHOT"]; lzz = np.log10((1 + z) / (1 + ZP))
+    S = real_sample(); N = len(S["ZPHOT"]); dmg = MGRID[1] - MGRID[0]
     sm = json.load(open(SNR_MODEL)); q = np.asarray(sm["params"], float)
-    zt, T = hmf_table(z); LN = lnn_at(zt, T, z)                       # (N, nm)
-    cdf = np.cumsum(np.exp(LN - LN.max(1, keepdims=True)), 1); cdf /= cdf[:, -1:]
-    dmg = MGRID[1] - MGRID[0]
+    zsim = z_model == "sim"
+    if zsim:
+        # redshift drawn with the mass: p(z, M) ∝ dV/dz dn/dlogM(M, z), then the selection; a rejected cluster redraws
+        # both (2026-12-11).  z marginal before selection: dV/dz x the abundance on MGRID.
+        zt, T = hmf_table(np.array([Z_LO, Z_HI]))
+        from destacking import lx
+        zg = np.linspace(Z_LO, Z_HI, 2001); dvdz = lx.set_cosmology().differential_comoving_volume(zg).value
+        pz = dvdz * np.exp(lnn_at(zt, T, zg)).sum(1); cz = np.r_[0, np.cumsum(0.5 * (pz[1:] + pz[:-1]) * np.diff(zg))]; cz /= cz[-1]
+        draw_z = lambda R_, n_: np.interp(R_.random(n_), cz, zg)
+        z = draw_z(rng, N)                                              # provisional (pilot draw below); redrawn in the loop
+    else:
+        z = S["ZPHOT"].copy()
+        zt, T = hmf_table(z); LN = lnn_at(zt, T, z)                   # (N, nm)
+        cdf = np.cumsum(np.exp(LN - LN.max(1, keepdims=True)), 1); cdf /= cdf[:, -1:]
+    lzz = np.log10((1 + z) / (1 + ZP))
     nut = nu_table()
     # isotropic <ln A>, var ln A for the coupling, from a pilot draw at the masses of the selected haloes (log M ~ 14.2 +- 0.25)
     lA0 = los_geometry(*draw_shapes(nut(np.c_[np.tile(z, 10), 14.2 + 0.25 * rng.normal(0, 1, 10 * N)]), shapes, rng))[0]
@@ -202,7 +216,12 @@ def population(out, seed, truth, shapes="bon15hydro", eps=0.0, u_model="het", pa
         if FS is not None:
             FS.t = todo
         R = FS if FS is not None else rng
-        r = R.random(n); j = np.array([np.searchsorted(cdf[k], rr) for k, rr in zip(todo, r)])
+        if zsim:
+            z[todo] = draw_z(R, n); lzz[todo] = np.log10((1 + z[todo]) / (1 + ZP))
+            LNt = lnn_at(zt, T, z[todo]); cdft = np.cumsum(np.exp(LNt - LNt.max(1, keepdims=True)), 1); cdft /= cdft[:, -1:]
+        else:
+            LNt, cdft = LN[todo], cdf[todo]
+        r = R.random(n); j = np.array([np.searchsorted(cdft[k], rr) for k, rr in enumerate(r)])
         mm = MGRID[np.clip(j, 0, len(MGRID) - 1)] - dmg * R.random(n)            # continuous within the cell
         qq_, ss_, th_, ph_ = draw_shapes(nut(np.c_[z[todo], mm]), shapes, R); lA = los_geometry(qq_, ss_, th_, ph_)[0]
         ltt = (p["a"] + p["b"] * (mm - MP) + p["b_z"] * lzz[todo] + eps * (lA - lA_mean) / np.log(10)
@@ -216,14 +235,14 @@ def population(out, seed, truth, shapes="bon15hydro", eps=0.0, u_model="het", pa
         ec = 0.81 / np.sqrt(10 ** ll) / np.log(10); uu = np.zeros(n); io = np.flatnonzero(ok)
         if u_model == "fixed":      # before 2026-12-09: Gaussian P(l_hat | m) with the error at l_hat (test option)
             sc = np.sqrt((p["sig_lnlam"] / np.log(10)) ** 2 + ec[io] ** 2)
-            lw = LN[todo[io]] - 0.5 * ((ll[io, None] - p["a"] - p["b"] * (MGRID[None] - MP) - p["b_z"] * lzz[todo[io]][:, None]) / sc[:, None]) ** 2
+            lw = LNt[io] - 0.5 * ((ll[io, None] - p["a"] - p["b"] * (MGRID[None] - MP) - p["b_z"] * lzz[todo[io]][:, None]) / sc[:, None]) ** 2
             w = np.exp(lw - lw.max(1, keepdims=True)); w /= w.sum(1, keepdims=True)
             mb = (w * MGRID).sum(1); sb = np.sqrt((w * MGRID ** 2).sum(1) - mb ** 2); uu[io] = (mm[io] - mb) / sb
             io = io[:0]
         for c0_ in range(0, len(io), 64):
             ii = io[c0_:c0_ + 64]; lt_, lB_ = E.het_tables(ll[ii], ec[ii])
             mu_l = p["a"] + p["b"] * (MGRID[None] - MP) + p["b_z"] * lzz[todo[ii]][:, None]
-            lw = LN[todo[ii]] + E.log_rich_het(mu_l, lt_, lB_, p["sig_lnlam"] / np.log(10))
+            lw = LNt[ii] + E.log_rich_het(mu_l, lt_, lB_, p["sig_lnlam"] / np.log(10))
             w = np.exp(lw - lw.max(1, keepdims=True)); w /= w.sum(1, keepdims=True)
             mb = (w * MGRID).sum(1); sb = np.sqrt((w * MGRID ** 2).sum(1) - mb ** 2); uu[ii] = (mm[ii] - mb) / sb
         xs = ll - sm["log10_lam_pivot"]; ts = z[todo] - sm["z_pivot"]
@@ -236,8 +255,9 @@ def population(out, seed, truth, shapes="bon15hydro", eps=0.0, u_model="het", pa
         todo = todo[~ok]
     # magnitude gap: quantile Phi(y) of the real gaps among the 400 nearest real clusters in (log10 NGALS, z)
     from sklearn.neighbors import NearestNeighbors
-    lr = np.log10(S["NGALS"]); mu_l, sd_l, mu_z, sd_z = lr.mean(), lr.std(), z.mean(), z.std()
-    nn = NearestNeighbors(n_neighbors=400).fit(np.c_[(lr - mu_l) / sd_l, (z - mu_z) / sd_z])
+    lr, zr = np.log10(S["NGALS"]), S["ZPHOT"]      # reference: the REAL clusters (query: the simulated l, z)
+    mu_l, sd_l, mu_z, sd_z = lr.mean(), lr.std(), zr.mean(), zr.std()
+    nn = NearestNeighbors(n_neighbors=400).fit(np.c_[(lr - mu_l) / sd_l, (zr - mu_z) / sd_z])
     idx = nn.kneighbors(np.c_[(l - mu_l) / sd_l, (z - mu_z) / sd_z], return_distance=False)
     y = p["rho_dm"] * u + np.sqrt(1 - p["rho_dm"] ** 2) * rng.normal(0, 1, N)
     nb = np.sort(S["DELTA_M_I"][idx], 1); qq = np.clip(stats.norm.cdf(y) * 400 - 0.5, 0, 399)
@@ -260,7 +280,8 @@ def population(out, seed, truth, shapes="bon15hydro", eps=0.0, u_model="het", pa
     q_stack = float(np.sqrt(mLOS.mean() / ((trQ - mLOS) / 2).mean()))
     cos_major = float(np.abs(np.sin(shp["th"]) * np.cos(shp["ph"])).mean())     # |cos| of major axis to LOS, 0.5 isotropic
     truth_eng = dict(p, c0=p["c0"] - p["gamma_cm"] * DM_C)            # the likelihood's parametrisation (no gap centre)
-    np.savez(f"{out}/pop_{seed}.npz", ID=S["ID"], ra=S["RA"], dec=S["DEC"], z=z, logM=m, loglam_true=lt, l=l, e=e, u=u,
+    np.savez(f"{out}/pop_{seed}.npz", ID=S["ID"] if not zsim else np.arange(N), ra=S["RA"] if not zsim else np.full(N, np.nan),
+             dec=S["DEC"] if not zsim else np.full(N, np.nan), z=z, z_model=z_model, logM=m, loglam_true=lt, l=l, e=e, u=u,
              log10_snr=lsnr, y=y, dm=dm, lc=lc, mis=mis, roff=roff, phi=phi, Mx=Mx, cx=cx,
              **{f"sh_{k}": np.asarray(v) for k, v in sh.items()}, truth=json.dumps(truth_eng), truth_gen=json.dumps(p),
              shapes=dict(kind=shapes, orient_eps=eps, u_model=u_model, paired_rng=paired_rng, lnA_mean=lA_mean, lnA_var=lA_var, sig_gauss_ln=sg, q_stack=q_stack,
@@ -345,6 +366,7 @@ def lens_one(k):
         ra_s, dec_s, sep, zp, zs, w, e_int = synth_field(rng, zl)
     else:
         ra, dec = float(P["ra"][k]), float(P["dec"][k])
+        assert np.isfinite(ra), "--sources y6 needs real positions: population made with --z-model real"
         if M.coverage(ra, dec, zl) < 0.8:
             return k, None
         S = M.G["src"]["noshear"]; rad = M.RMAX / M.da(zl); rows = M.query("noshear", ra, dec, rad)
@@ -501,6 +523,8 @@ if __name__ == "__main__":
     ap.add_argument("--orient-eps", type=float, default=0.0)
     ap.add_argument("--u-model", default="het", choices=["het", "fixed"])     # test: u under the pre-2026-12-09 pi_c
     ap.add_argument("--paired-rng", action="store_true")                      # FixedStream draws (paired populations)
+    ap.add_argument("--z-model", default="sim", choices=["sim", "real"],
+                    help="sim: z drawn with the mass from dV/dz x HMF, then selected (default, 2026-12-11); real: the real WaZP redshifts")
     ap.add_argument("--lss", default=None, help="L(z) model json (lss_cov_wazp.py; default destacking.lss.DEFAULT)")
     ap.add_argument("--intr", default=None, help="intrinsic tables (intrinsic_wazp.py; default OUT_Y6/cov/intrinsic_wazp.npz)")
     ap.add_argument("--c-corr", type=float, default=1.4, help="amplitude of the correlated-halo noise (eSCALE fit: 1.4)")
@@ -513,7 +537,7 @@ if __name__ == "__main__":
         tr = json.load(open(a.truth)) if a.truth else {}
         if a.gamma is not None:
             tr["gamma_cm"] = a.gamma
-        population(a.out, a.seed, tr, a.shapes, a.orient_eps, a.u_model, a.paired_rng)
+        population(a.out, a.seed, tr, a.shapes, a.orient_eps, a.u_model, a.paired_rng, a.z_model)
     else:
         lensing(a.out, a.seed, a.ncpu, a.spherical, a.first, a.test_noiseless, a.exact_z, a.shape_free, a.lss, a.intr,
                 a.c_corr, not a.no_cov_noise, a.sources, a.density)
