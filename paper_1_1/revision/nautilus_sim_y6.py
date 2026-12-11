@@ -3,7 +3,8 @@ as fit_sim_y6.py (paper 1.1 referee response; user decision 2026-12-09: ML + Hes
 once on a simulation to show nothing changes, and for the real data).
 
 Priors: as fit_sim_y6.py (prior_dist): flat on BOUNDS for the population parameters, the Gaussian PRIORS (truncated to
-BOUNDS) for c_ell, c_corr, m_shear, dz_src.  Covariance: --cov full (default since 2026-12-10) or shape, as fit_sim_y6.py.
+BOUNDS) for c_ell, c_corr, m_shear, dz_src; the m prior is centred on 0 for simulations and on the Y6
+calibration for the real data (fit_sim_y6.set_priors).  Covariance: --cov full (default since 2026-12-10) or shape, as fit_sim_y6.py.
 Sampler: nautilus, n_live 1000, n_eff 3000 (as the eSCALE fits), seed 1, multiprocessing pool; checkpoint file so a
 time-limited job can resume.
 Output: OUT_PREFIX.npz (points, log weights, log likelihoods), OUT_PREFIX.json (log Z, median and 16/84% per parameter,
@@ -36,6 +37,7 @@ def main():
     ap.add_argument("--cov", default="full", choices=["full", "shape"]); ap.add_argument("--lss", default=None); ap.add_argument("--intr", default=None)
     a = ap.parse_args(); t0 = time.perf_counter()
     x = np.load(a.sim); truth = json.loads(str(x["truth"])) if "truth" in x else None
+    F.set_priors(x)
     gy = F.gap_rank(x["z"], x["l"], x["dm"])
     ENG, names, tcov, lssp, intr = F.make_engine(x, a.cov, a.lss, a.intr, mass_quad=F.QUAD[0], K=F.QUAD[1], off_quad=F.QUAD[2],
                                                  O=a.osplit, chunk=a.chunk, cscatter="gh6", snr_model=os.path.join(HERE, "wazp_snr_model.json"),

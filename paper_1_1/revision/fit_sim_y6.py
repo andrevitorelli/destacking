@@ -39,7 +39,11 @@ BOUNDS = dict(a=(0.8, 2.5), b=(0.3, 2.0), b_z=(-3, 3), sig_lnlam=(0.01, 1.0), rh
 # Gaussian priors (mean, sd) of the covariance and calibration parameters (eSCALE fit_escale_sel.py): Gruen+15 amplitudes
 # 3.7 and 5.0 with widths raised to ~40% for Delta Sigma, 200c and these masses (truncated at 0 by BOUNDS); m from the Y6
 # metadetection calibration (3.4 +- 6.1) x 10^-3 at 3 sigma (Yamamoto+25) with the 3-sigma width taken as 1 sigma; dz a choice.
-PRIORS = dict(c_ell=(3.7, 1.5), c_corr=(5.0, 2.0), m_shear=(0.0034, 0.0061), dz_src=(0.0, 0.02))
+# The m prior is centred on the calibration for the real data, and on zero for simulations, whose injected shear has no
+# residual bias (same width: it encodes the uncertainty of the residual bias).  Until 2026-12-11 the simulations were
+# fitted with the real-data mean, which moved a by -0.10 sigma and every other parameter by <= 0.03 sigma.
+M_SHEAR_PRIOR = dict(real=(0.0034, 0.0061), sim=(0.0, 0.0061))
+PRIORS = dict(c_ell=(3.7, 1.5), c_corr=(5.0, 2.0), m_shear=M_SHEAR_PRIOR["sim"], dz_src=(0.0, 0.02))
 GENERIC = dict(a=1.5, b=1.0, b_z=0.0, sig_lnlam=0.3, rho_snr=0.3, rho_dm=0.0, c0=0.6, alpha_cm=0.0, beta_cm=0.0,
                gamma_cm=0.0, sig_lnc=0.3, f_mis=0.3, sigma_off=0.3, s_off=0.0, c_ell=3.7, c_corr=5.0, m_shear=0.0034, dz_src=0.0)
 QUAD = ("gh", 8, "split", 2)
@@ -56,6 +60,14 @@ def gap_rank(z, l, dm, k=400):
 
 def theta(x):
     th = dict(zip(FREE, x * SC + X0)); th.update(FIXED); return th
+
+
+def set_priors(x):
+    """Select the m prior for the input: simulation (has a truth) or real data.  Updates PRIORS and GENERIC in place."""
+    kind = "sim" if "truth" in x.files else "real"
+    PRIORS["m_shear"] = M_SHEAR_PRIOR[kind]; GENERIC["m_shear"] = M_SHEAR_PRIOR[kind][0]
+    print(f"input is {kind} data: m_shear prior N{M_SHEAR_PRIOR[kind]}", flush=True)
+    return kind
 
 
 def ln_gauss_prior(th):
@@ -114,7 +126,7 @@ def main():
     ap.add_argument("--fit-budget", type=float, default=None,
                     help="stop L-BFGS-B after this many seconds (then compute the Hessian), so a job cannot time out before writing")
     a = ap.parse_args(); t0 = time.perf_counter()
-    x = np.load(a.sim); truth = json.loads(str(x["truth"]))
+    x = np.load(a.sim); truth = json.loads(str(x["truth"])); set_priors(x)
     gy = gap_rank(x["z"], x["l"], x["dm"])
     kw = dict(mass_quad=QUAD[0], K=QUAD[1], off_quad=QUAD[2], O=a.osplit, chunk=a.chunk, cscatter="gh6",
               snr_model=os.path.join(HERE, "wazp_snr_model.json"), gap_y=gy, binavg=a.binavg, rich_err=a.rich_err)
@@ -210,7 +222,7 @@ def main():
                on_bound=[k for k, v_, b in zip(FREE, r.x, bnds) if min(abs(v_ - b[0]), abs(v_ - b[1])) < 1e-3],
                near_bound_no_error=[FREE[i] for i in range(Pf) if i not in inner], convergence=conv, lnZ_laplace=lnZ,
                laplace_complete=bool(len(inner) == Pf), ln_B01_gamma_savage_dickey=sd, quad=QUAD, osplit=a.osplit, binavg=a.binavg, cscatter="gh6", rich_err=a.rich_err,
-               start_from=a.start_from, start=a.start, start_seed=a.start_seed,
+               start_from=a.start_from, start=a.start, start_seed=a.start_seed, priors={k: list(v) for k, v in PRIORS.items()},
                start_point={k: float(x0 + w * v) for k, x0, w, v in zip(FREE, X0, SC, xs)})
     json.dump(res, open(a.out, "w"), indent=1)
     print("  ".join(f"{k} {best[k]:+.4f}±{e:.4f} (truth {truth[k]:+.4f})" for k, e in zip(FREE, err)), flush=True)
