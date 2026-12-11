@@ -1,12 +1,13 @@
 """DES-like (Y6) simulations for the paper 1.1 referee response (2026-12-09).
 
-Catalogue-level, as paper 1.1: every simulated cluster is sheared into real source galaxies and measured with the real
-estimator.  What is new is the cluster population (the model of destacking/latent.py, drawn forward) and the sources (the
-real DES Y6 metadetect catalogue instead of synthetic DES-Y3-like ones).
+Catalogue-level, as paper 1.1: every simulated cluster is sheared into its own field of synthetic source galaxies and
+measured with the real estimator.  What is new is the cluster population (the model of destacking/latent.py, drawn
+forward) and Y6-like sources (density, photo-z and weight distribution of the DES Y6 metadetect table) instead of
+DES-Y3-like ones.  Each cluster is simulated alone: no neighbours, no masks, no cross-cluster correlations.
 
 Population (stage `population`, any machine; one realisation = one SEED):
-  * positions and redshifts: the real WaZP clusters of the paper sample (NGALS > 25, z < 0.7, Delta m > 0), so the
-    footprint, masks and source depth around each cluster are the real ones;
+  * redshifts: those of the real WaZP clusters of the paper sample (NGALS > 25, z < 0.7, Delta m > 0), i.e. the sample's
+    redshift distribution (positions are only used by the non-default --sources y6 lensing mode);
   * at each cluster's z: log10 M200c from the halo mass function (destacking.selection.Population, Tinker+08, as the
     likelihood), redrawn until the cluster passes the selection, so the sample is exactly P(M, lambda_hat | z, selected):
       log10 lambda      = a + b (logM - 14.3) + b_z log10[(1+z)/1.35] + N(0, sig_lnlam / ln 10)
@@ -38,9 +39,14 @@ Population (stage `population`, any machine; one realisation = one SEED):
     finders incl. WaZP, an upper limit).
 
 Lensing (stage `lensing`, on a computing cluster: needs the Y6 source tables of build_sources.py; measured peak memory 13 GB):
-  * clusters whose 3-Mpc disc is < 80% inside the Y6 joint mask are dropped (the real cut);
-  * the real metadetect sources within 5.3 Mpc of the cluster position, each ellipticity rotated by a random angle
-    (removes the real lensing signal, keeps the real shape-noise, weight and density distribution);
+  * sources (--sources synthetic, the default since 2026-12-11): a Poisson number at DENSITY = 7.9 arcmin^-2 (median of
+    the Y6 table over interior pixels) uniform in the 5.3-Mpc disc of the cluster's own field; each copies (DNF_Z,
+    DNF_ZSIGMA, w) from a random row of the Y6 table (no position information); Gaussian intrinsic shapes with the
+    catalogue's population sigma_e^2 per component, |e| < 1;
+  * (--sources y6, the 2026-12-09 to 12-11 runs, kept for reproducibility: clusters at the real WaZP positions, dropped if
+    their 3-Mpc disc is < 80% inside the Y6 joint mask; the real sources within 5.3 Mpc with randomly rotated
+    ellipticities.  This conditions the simulation on the real catalogue, which is why it is no longer the default.
+    Since 2026-12-11 its rotation angles are drawn before the redshifts, so those runs are not bit-reproducible.)
   * a true redshift per source drawn from its photometric G(z) = N(DNF_Z, DNF_ZSIGMA), z > 0 (the distribution the
     estimator assumes);
   * shear of the exact triaxial NFW (xlensing.sims, model "exact", mass converted with lx.to_xlensing_mass) about the true
@@ -61,7 +67,7 @@ usage:
   python sim_y6.py population OUT_DIR SEED [--gamma G] [--truth truth.json] [--shapes bon15hydro|bon15|uniform] [--orient-eps EPS]
                              [--u-model het|fixed] [--paired-rng]   (test options, 2026-12-10)
   python sim_y6.py lensing    OUT_DIR SEED [--ncpu 32] [--spherical] [--first N] [--test-noiseless] [--exact-z] [--shape-free]
-                             [--lss JSON] [--intr NPZ] [--c-corr 1.4] [--no-cov-noise]
+                             [--lss JSON] [--intr NPZ] [--c-corr 1.4] [--no-cov-noise] [--sources synthetic|y6] [--density 7.9]
   -> OUT_DIR/pop_{SEED}.npz, OUT_DIR/sim_{SEED}.npz (engine inputs: z, l, e, dm, R, d, C + truth), "DONE ..." lines.
 """
 import argparse
@@ -83,6 +89,7 @@ TRUTH = dict(a=np.log10(35.0), b=0.8, b_z=0.0, sig_lnlam=0.30, rho_snr=0.3, rho_
              c0=np.log10(4.0), alpha_cm=-0.10, beta_cm=-0.30, gamma_cm=0.0, sig_lnc=0.35,
              f_mis=0.35, sigma_off=0.39, s_off=0.4)
 MGRID = np.linspace(13.0, 15.9, 1161)
+DENSITY = 7.9     # synthetic sources per arcmin^2: median over interior NSIDE-64 pixels of the Y6 source table (small masks averaged in)
 
 
 def real_sample():
@@ -311,19 +318,43 @@ def inv_tables(M, zs_u, ncpu):
     return [(mk(have[k][0]), mk(have[k][1])) for k in keys]
 
 
+def synth_field(rng, zl):
+    """Synthetic source field of one cluster (default since 2026-12-11): Poisson count at G["density"] per arcmin^2 in the
+    disc of radius RMAX about (0, 0), positions uniform on the spherical cap; (DNF_Z, DNF_ZSIGMA, w) of each source copied
+    from a random row of the Y6 table (the joint photo-z / weight distribution, no positions); Gaussian intrinsic shapes of
+    per-component rms sqrt(sigma_e^2), |e| < 1."""
+    import measure_y6 as M
+    rad = M.RMAX / M.da(zl); area = 2 * np.pi * (1 - np.cos(rad)) * (180 * 60 / np.pi) ** 2
+    n = rng.poisson(G["density"] * area)
+    sep = np.arccos(1 - rng.uniform(0, 1, n) * (1 - np.cos(rad))); phi = rng.uniform(0, 2 * np.pi, n)
+    dec_s = np.arcsin(np.sin(sep) * np.cos(phi)); ra_s = np.arctan2(np.sin(sep) * np.sin(phi), np.cos(sep))
+    rows = rng.integers(0, len(G["zp"]), n)
+    sd = np.sqrt(G["s2"]); e = rng.normal(0, sd, n) + 1j * rng.normal(0, sd, n); bad = np.abs(e) >= 1
+    while bad.any():
+        e[bad] = rng.normal(0, sd, bad.sum()) + 1j * rng.normal(0, sd, bad.sum()); bad = np.abs(e) >= 1
+    return ra_s, dec_s, sep, G["zp"][rows].astype(float), G["zsig"][rows].astype(float), G["w"][rows].astype(float), e
+
+
 def lens_one(k):
     import measure_y6 as M
     import xlensing.sims as xs_
     P = G["pop"]; rng = np.random.default_rng([20261209, G["seed"], 7, int(k)])
-    ra, dec, zl = float(P["ra"][k]), float(P["dec"][k]), float(P["z"][k])
-    if M.coverage(ra, dec, zl) < 0.8:
-        return k, None
-    S = M.G["src"]["noshear"]; rad = M.RMAX / M.da(zl); rows = M.query("noshear", ra, dec, rad)
-    if len(rows) == 0:
-        return k, None
-    pol = M.xd.equatorial_to_polar(np.radians(S["ra"][rows]), np.radians(S["dec"][rows]), np.radians(ra), np.radians(dec))
-    sep = np.asarray(pol["sep"]); keep = sep < rad; rows, sep = rows[keep], sep[keep]
-    zp, zs, w = S["z"][rows].astype(float), S["zsig"][rows].astype(float), S["w"][rows].astype(float)
+    zl = float(P["z"][k])
+    if G["synthetic"]:
+        ra, dec = 0.0, 0.0
+        ra_s, dec_s, sep, zp, zs, w, e_int = synth_field(rng, zl)
+    else:
+        ra, dec = float(P["ra"][k]), float(P["dec"][k])
+        if M.coverage(ra, dec, zl) < 0.8:
+            return k, None
+        S = M.G["src"]["noshear"]; rad = M.RMAX / M.da(zl); rows = M.query("noshear", ra, dec, rad)
+        if len(rows) == 0:
+            return k, None
+        pol = M.xd.equatorial_to_polar(np.radians(S["ra"][rows]), np.radians(S["dec"][rows]), np.radians(ra), np.radians(dec))
+        sep = np.asarray(pol["sep"]); keep = sep < rad; rows, sep = rows[keep], sep[keep]
+        zp, zs, w = S["z"][rows].astype(float), S["zsig"][rows].astype(float), S["w"][rows].astype(float)
+        ra_s, dec_s = np.radians(S["ra"][rows]), np.radians(S["dec"][rows])
+        e_int = (S["e1"][rows] + 1j * S["e2"][rows]).astype(complex) * np.exp(2j * rng.uniform(0, np.pi, len(rows)))   # random rotation
     if G["noiseless"] or G["exactz"]:   # test modes: exact redshifts (narrowest G(z) of the table)
         zs = np.full_like(zs, np.exp(M.LSG[0]))
     xq = np.c_[zp, np.log(np.clip(zs, np.exp(M.LSG[0]), np.exp(M.LSG[-1])))]
@@ -331,14 +362,15 @@ def lens_one(k):
     xp, xm = xq.copy(), xq.copy(); xp[:, 0] += M.DZ_STEP; xm[:, 0] -= M.DZ_STEP
     dinvr = (G["T"][k][1](xp) - G["T"][k][1](xm)) / (2 * M.DZ_STEP)              # d S_full^-1 / dz (dz response)
     keep = inv > 0
-    rows, sep, zp, zs, w, inv, invr, dinvr = rows[keep], sep[keep], zp[keep], zs[keep], w[keep], inv[keep], invr[keep], dinvr[keep]
-    n = len(rows)
+    ra_s, dec_s, e_int = ra_s[keep], dec_s[keep], e_int[keep]
+    sep, zp, zs, w, inv, invr, dinvr = sep[keep], zp[keep], zs[keep], w[keep], inv[keep], invr[keep], dinvr[keep]
+    n = len(sep)
     if G["noiseless"]:
         e0 = np.zeros(n, complex); zt = zp.copy()
     elif G.get("shapefree"):      # test mode: no shape noise, but true redshifts still drawn from G(z)
         e0 = np.zeros(n, complex)
     else:
-        e0 = (S["e1"][rows] + 1j * S["e2"][rows]).astype(complex) * np.exp(2j * rng.uniform(0, np.pi, n))   # random rotation
+        e0 = e_int
     if G["exactz"]:
         zt = zp.copy()
     elif not G["noiseless"]:
@@ -350,7 +382,7 @@ def lens_one(k):
     # true centre: offset R_off [Mpc] at angle phi from the catalogue position (local tangent plane)
     off = float(P["roff"][k]) / M.da(zl); ph = float(P["phi"][k])
     dec_t = np.radians(dec) + off * np.cos(ph); ra_t = np.radians(ra) + off * np.sin(ph) / np.cos(np.radians(dec))
-    gal = np.c_[np.radians(S["ra"][rows]), np.radians(S["dec"][rows]), zt, e0.real, e0.imag]
+    gal = np.c_[ra_s, dec_s, zt, e0.real, e0.imag]
     a = float(P["sh_r_vir"][k])
     b_, c_ = (a, a) if G["spherical"] else (float(P["sh_q_ba"][k]) * a, float(P["sh_q_ca"][k]) * a)
     gal = xs_.apply_triaxial_NFW_shear_region([ra_t, dec_t, zl, float(P["Mx"][k]), float(P["cx"][k]), a, b_, c_,
@@ -369,7 +401,7 @@ def lens_one(k):
 
 
 def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefree=False, lss_json=None, intr=None,
-            c_corr=1.4, cov_noise=True):
+            c_corr=1.4, cov_noise=True, sources="synthetic", density=DENSITY):
     import multiprocessing as mp
     import h5py
     sys.path.insert(0, os.path.join(HERE, "y6"))
@@ -386,11 +418,23 @@ def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefre
     xs_.DA = lambda z1, z2: (M.dc(z2) - M.dc(z1)) / (1 + np.asarray(z2, float))      # fast flat 70/0.3, as measure_y6
     t0 = time.time()
     P = dict(np.load(f"{out}/pop_{seed}.npz")); N = len(P["z"]) if not first else first
-    G.update(pop=P, seed=seed, spherical=spherical, noiseless=noiseless, exactz=exactz, shapefree=shapefree)
+    synthetic = sources == "synthetic"
+    G.update(pop=P, seed=seed, spherical=spherical, noiseless=noiseless, exactz=exactz, shapefree=shapefree, synthetic=synthetic,
+             density=density)
     M.G["foot"] = y6_footprint; M.G["src"] = {}
     with h5py.File(f"{M.PROD}/sources_noshear.h5", "r") as f:
-        M.G["src"]["noshear"] = {c: f[c][:] for c in ["ra", "dec", "e1", "e2", "w", "z", "zsig", "pix_start"]}
-    print(f"sources loaded: {len(M.G['src']['noshear']['ra']):,} [{time.time() - t0:.0f}s]", flush=True)
+        cols = ["e1", "e2", "w", "z", "zsig"] + ([] if synthetic else ["ra", "dec", "pix_start"])
+        M.G["src"]["noshear"] = {c: f[c][:] for c in cols}
+    src = M.G["src"]["noshear"]
+    # population shape noise sigma_e^2 (w^2-weighted <|e|^2/2> of the catalogue): the synthetic shapes' variance and, in
+    # both modes, the variance recipe of the measurement (see below)
+    ii = np.sort(np.random.default_rng(2).choice(len(src["w"]), 4000000, replace=False))
+    ww = src["w"][ii].astype(float); s2 = float((ww ** 2 * (src["e1"][ii].astype(float) ** 2 + src["e2"][ii].astype(float) ** 2) / 2).sum() / (ww ** 2).sum())
+    G["s2"] = s2
+    if synthetic:
+        G.update(zp=src["z"], zsig=src["zsig"], w=src["w"]); del src["e1"], src["e2"]
+    print(f"sources loaded ({sources}): {len(src['w']):,} rows; sigma_e^2 {s2:.4f}"
+          + (f"; synthetic density {density} /arcmin^2" if synthetic else "") + f" [{time.time() - t0:.0f}s]", flush=True)
     # per-cluster <Sigma_crit^-1> tables (margin b), bias and linear Delta Sigma (as destacking.latent.Engine)
     zs_u, inv_idx = np.unique(np.round(P["z"][:N], 3), return_inverse=True)
     tabs = inv_tables(M, zs_u, ncpu)
@@ -418,8 +462,6 @@ def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefre
     # shape-noise variance from the catalogue's population sigma_e^2 (w^2-weighted <|e|^2/2>), NOT from each source's
     # sheared |e|^2: the latter correlates the variance with the noise and biases inverse-variance fits low in bins with
     # few sources (found 2026-12-09: beta_cm -3 sigma).  sums row 5 (per-source |e|^2) is kept for reference only.
-    src = M.G["src"]["noshear"]; ii = np.sort(np.random.default_rng(2).choice(len(src["w"]), 4000000, replace=False))
-    ww = src["w"][ii].astype(float); s2 = float((ww ** 2 * (src["e1"][ii].astype(float) ** 2 + src["e2"][ii].astype(float) ** 2) / 2).sum() / (ww ** 2).sum())
     with np.errstate(invalid="ignore", divide="ignore"):
         d = S6[:, 2] / S6[:, 1]; var = s2 * S6[:, 4] / S6[:, 1] ** 2
     meas = cov_ok[:, None] & (S6[:, 0] >= MIN_SRC)
@@ -440,10 +482,10 @@ def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefre
     tag = ("_sph" if spherical else "") + ("_noiseless" if noiseless else "") + ("_exactz" if exactz else "") + ("_shapefree" if shapefree else "") + (f"_first{first}" if first else "")
     sel = {k: P[k][:N][keep] for k in ("ID", "z", "l", "e", "dm", "logM", "lc", "mis", "roff", "u", "y", "log10_snr")}
     truth_cov = dict(c_corr=c_corr if "corr" in noise_terms else 0.0, m_shear=0.0, dz_src=0.0, noise_terms=noise_terms,
-                     lss_model=lssp, intr=os.path.basename(intr))
+                     lss_model=lssp, intr=os.path.basename(intr), sources=sources, density=density if synthetic else None)
     np.savez(f"{out}/sim_{seed}{tag}.npz", R=R6, d=d[keep], C=C[keep], rdz=rdz[keep], sums6=S6[keep], sums16=S16[keep], n_src=nsrc[keep],
              bias=G["bias"][keep], sigma_e2=s2, truth=P["truth"], truth_gen=P["truth_gen"], truth_cov=json.dumps(truth_cov), **sel)
-    print(f"lensing seed {seed}{tag}: {keep.sum()} of {N} clusters measured ({(~cov_ok).sum()} outside the Y6 coverage cut); "
+    print(f"lensing seed {seed}{tag} ({sources} sources): {keep.sum()} of {N} clusters measured ({(~cov_ok).sum()} outside the Y6 coverage cut); "
           f"bins measured {meas[keep].mean():.3f}; median sources {np.median(nsrc[keep]):.0f} [{(time.time() - t0) / 60:.1f} min]", flush=True)
     print(f"DONE lensing {seed}{tag}", flush=True)
 
@@ -463,6 +505,9 @@ if __name__ == "__main__":
     ap.add_argument("--intr", default=None, help="intrinsic tables (intrinsic_wazp.py; default OUT_Y6/cov/intrinsic_wazp.npz)")
     ap.add_argument("--c-corr", type=float, default=1.4, help="amplitude of the correlated-halo noise (eSCALE fit: 1.4)")
     ap.add_argument("--no-cov-noise", action="store_true", help="test: shape noise only (no LSS / correlated-halo draws)")
+    ap.add_argument("--sources", default="synthetic", choices=["synthetic", "y6"],
+                    help="synthetic: one synthetic field per cluster (default, paper 1.1 scheme); y6: real Y6 sources at the real cluster positions (2026-12-09 to 12-11 runs)")
+    ap.add_argument("--density", type=float, default=DENSITY, help="synthetic source density [arcmin^-2]")
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
     if a.stage == "population":
         tr = json.load(open(a.truth)) if a.truth else {}
@@ -471,4 +516,4 @@ if __name__ == "__main__":
         population(a.out, a.seed, tr, a.shapes, a.orient_eps, a.u_model, a.paired_rng)
     else:
         lensing(a.out, a.seed, a.ncpu, a.spherical, a.first, a.test_noiseless, a.exact_z, a.shape_free, a.lss, a.intr,
-                a.c_corr, not a.no_cov_noise)
+                a.c_corr, not a.no_cov_noise, a.sources, a.density)
