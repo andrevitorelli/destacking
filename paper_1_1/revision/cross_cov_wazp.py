@@ -40,6 +40,14 @@ def unit(ra, dec):
     return np.c_[np.cos(d) * np.cos(r), np.cos(d) * np.sin(r), np.sin(d)]
 
 
+def overlapping_pairs(ra, dec, z):
+    """(P, 2) index pairs of clusters whose RMAX discs overlap (angular separation < rad_i + rad_j)."""
+    rad = M.RMAX / M.da(np.asarray(z, float)); xyz = unit(ra, dec)
+    pr = cKDTree(xyz).query_pairs(2 * np.sin(rad.max()), output_type="ndarray")
+    ang = 2 * np.arcsin(np.linalg.norm(xyz[pr[:, 0]] - xyz[pr[:, 1]], axis=1) / 2)
+    return pr[ang < rad[pr[:, 0]] + rad[pr[:, 1]]]
+
+
 def task(i):
     J = G["nb"][i]
     if len(J) == 0:
@@ -84,10 +92,7 @@ def main():
     L = np.load(f"{a.meas}/lenses.npz"); S6 = np.load(f"{a.meas}/sums.npz")["s6_noshear"]; c = L["type"] == 0
     ra, dec, z = L["ra"][c].astype(float), L["dec"][c].astype(float), L["z"][c].astype(float)
     sumW, suma2 = S6[c][:, 1], S6[c][:, 4]
-    Nc = len(z); rad = M.RMAX / M.da(z); xyz = unit(ra, dec)
-    pr = cKDTree(xyz).query_pairs(2 * np.sin(rad.max()), output_type="ndarray")
-    ang = 2 * np.arcsin(np.linalg.norm(xyz[pr[:, 0]] - xyz[pr[:, 1]], axis=1) / 2)
-    pr = pr[ang < rad[pr[:, 0]] + rad[pr[:, 1]]]
+    Nc = len(z); pr = overlapping_pairs(ra, dec, z)
     nb = [[] for _ in range(Nc)]
     for i, j in pr:
         nb[min(i, j)].append(max(i, j))
