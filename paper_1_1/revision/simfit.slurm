@@ -5,9 +5,10 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=37
-#SBATCH --mem=96G
+#SBATCH --mem=64G
 # One realisation end to end: [population] -> lensing -> fit.
-# usage: sbatch --time=02:00:00 --export=ALL,OUTD=...,SEED=2,GAMMA=0.1,POP=1,LARGS="",TAG="",FARGS="" simfit.slurm
+# usage: sbatch --time=04:00:00 --export=ALL,OUTD=...,SEED=2,GAMMA=0.1,POP=1,LARGS="",TAG="",FARGS="" simfit.slurm
+# Measured 2026-12-11 (full-covariance fit, ~15,800 clusters): 1.5-1.9 h, peak 51 GB, CPU efficiency 81-94%.
 #   POP=1 draws the population (pop_SEED.npz); TAG must match the lensing flags (e.g. _sph_exactz); FARGS go to the fit.
 # Submit from paper_1_1/revision (mkdir -p slurm_logs).  Site settings: account/partition via sbatch options or SBATCH_ACCOUNT /
 # SBATCH_PARTITION in the submitting shell; Python environment and data locations in site_env.sh (see site_env.example.sh).
