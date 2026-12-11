@@ -10,7 +10,8 @@ A bin counts as measured if it has at least --min-src sources (default 10, the c
 (b, b') uses every random point with both bins measured (at high z the inner bins of many randoms have only a few sources,
 whose noise would otherwise swamp the difference of covariances).
 Errors: bootstrap over parent clusters.  Smooth model (eSCALE form, refitted):
-    L_bb'(z) = s_b s_b' exp(-|ln R_b - ln R_b'| / lam),   s_b^2 = A [(1+z)/1.18]^q (R_b / 1.5 Mpc)^s.
+    L_bb'(z) = s_b s_b' exp(-|ln R_b - ln R_b'| / lam),   s_b^2 = A [(1+z)/1.18]^q (R_b / 1.5 Mpc)^s,
+held constant below z_floor = the median redshift of the lowest bin (written to the output; applied by destacking.lss).
 Also printed: the Hoekstra (2003) analytic prediction ratio is in the referee-response report, not here.
 usage: python lss_cov_wazp.py MEAS_DIR OUT_DIR [--nz 6] [--nboot 200] [--min-src 10]
 """
@@ -112,6 +113,7 @@ if esc:
     for zz in (0.2, 0.4, 0.6):
         print(f"   WaZP model / comparison model diagonal at z = {zz}: {np.round(np.diag(model(fit.x, zz)) / np.diag(model([esc['lnA'], esc['q'], esc['s'], esc['lnlam']], zz)), 2)}")
 json.dump(dict(form="L_bb'(z) = s_b s_b' exp(-|lnR_b - lnR_b'|/lam), s_b^2 = A ((1+z)/1.18)^q (R_b/1.5)^s",
+               z_floor=float(Z.min()), z_floor_note="below z_floor (median z of the lowest bin) L is held constant (destacking.lss)",
                params_f0=dict(zip(names, fit.x.tolist()), f=0.0), param_cov=cov.tolist(), chi2=chi2, dof=dof, radii=R.tolist(),
                bin_limits=np.c_[E6[:-1], E6[1:]].tolist(), zbins=res, units="Delta Sigma [Msun/pc^2], response-corrected, before boost",
                source=os.path.abspath(a.meas)), open(f"{a.out}/lss_cov_wazp.json", "w"), indent=1)

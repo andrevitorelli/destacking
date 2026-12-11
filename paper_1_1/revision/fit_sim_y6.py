@@ -6,10 +6,17 @@ data); concentration power law (c0, alpha_cm, beta_cm, gamma_cm) with exact log-
 nodes); latent miscentring (f_mis, sigma_off, s_off).  Richness error at the true richness, integrated over it
 (--rich-err het, default from 2026-12-09; "fixed" = the error at the measured richness, as before).  Quadrature: 8 Gauss-Hermite mass nodes, split offset rule with 2
 nodes per segment (DES-like setting of 2026-12-08).
+Covariance (--cov full, default since 2026-12-10): per cluster shape noise (the sim's C) + the large-scale-structure term
+L(z_c) (destacking.lss, held below its z_floor), and per (mass, concentration) node the halo-shape and correlated-halo
+terms with free amplitudes c_ell, c_corr (intrinsic_wazp.npz), with the multiplicative nuisances m_shear and dz_src
+(rdz from the sim).  These four have Gaussian priors (PRIORS, the eSCALE values; c_ell, c_corr truncated at 0) added to
+the likelihood; the other parameters have flat priors (BOUNDS).  --cov shape: the shape-noise-only likelihood of
+2026-12-09 (14 parameters).
 
 Optimiser: L-BFGS-B on parameters scaled by WIDTH, central finite-difference gradients evaluated in parallel (one worker
 per stencil point); then the Hessian by central differences at the optimum, also in parallel; errors = sqrt(diag H^-1).
-usage: python fit_sim_y6.py SIM_NPZ OUT_JSON [--ncpu 32] [--fix k=v,...] [--start truth|generic]
+usage: python fit_sim_y6.py SIM_NPZ OUT_JSON [--ncpu 37] [--fix k=v,...] [--start truth|generic] [--cov full|shape]
+       [--lss JSON] [--intr NPZ]
 """
 import argparse, json, os, sys, time
 import multiprocessing as mp
@@ -20,15 +27,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from destacking import latent as E
 
-NAMES = ["a", "b", "b_z", "sig_lnlam", "rho_snr", "rho_dm", "c0", "alpha_cm", "beta_cm", "gamma_cm", "sig_lnc",
-         "f_mis", "sigma_off", "s_off"]
+NAMES_POP = ["a", "b", "b_z", "sig_lnlam", "rho_snr", "rho_dm", "c0", "alpha_cm", "beta_cm", "gamma_cm", "sig_lnc",
+             "f_mis", "sigma_off", "s_off"]
+NAMES_COV = ["c_ell", "c_corr", "m_shear", "dz_src"]
+NAMES = NAMES_POP + NAMES_COV
 WIDTH = dict(a=0.01, b=0.03, b_z=0.1, sig_lnlam=0.02, rho_snr=0.1, rho_dm=0.03, c0=0.02, alpha_cm=0.03, beta_cm=0.1,
-             gamma_cm=0.02, sig_lnc=0.05, f_mis=0.05, sigma_off=0.03, s_off=0.1)
+             gamma_cm=0.02, sig_lnc=0.05, f_mis=0.05, sigma_off=0.03, s_off=0.1, c_ell=0.5, c_corr=0.3, m_shear=0.005, dz_src=0.01)
 BOUNDS = dict(a=(0.8, 2.5), b=(0.3, 2.0), b_z=(-3, 3), sig_lnlam=(0.01, 1.0), rho_snr=(0.0, 0.95), rho_dm=(-0.95, 0.95),
               c0=(0.0, 1.2), alpha_cm=(-1, 1), beta_cm=(-3, 3), gamma_cm=(-1, 1), sig_lnc=(0.01, 1.0), f_mis=(0.01, 0.95),
-              sigma_off=(0.02, 1.5), s_off=(-2, 2))
+              sigma_off=(0.02, 1.5), s_off=(-2, 2), c_ell=(0.0, 12.0), c_corr=(0.0, 15.0), m_shear=(-0.05, 0.05), dz_src=(-0.1, 0.1))
+# Gaussian priors (mean, sd) of the covariance and calibration parameters (eSCALE fit_escale_sel.py): Gruen+15 amplitudes
+# 3.7 and 5.0 with widths raised to ~40% for Delta Sigma, 200c and these masses (truncated at 0 by BOUNDS); m from the Y6
+# metadetection calibration (3.4 +- 6.1) x 10^-3 at 3 sigma (Yamamoto+25) with the 3-sigma width taken as 1 sigma; dz a choice.
+PRIORS = dict(c_ell=(3.7, 1.5), c_corr=(5.0, 2.0), m_shear=(0.0034, 0.0061), dz_src=(0.0, 0.02))
 GENERIC = dict(a=1.5, b=1.0, b_z=0.0, sig_lnlam=0.3, rho_snr=0.3, rho_dm=0.0, c0=0.6, alpha_cm=0.0, beta_cm=0.0,
-               gamma_cm=0.0, sig_lnc=0.3, f_mis=0.3, sigma_off=0.3, s_off=0.0)
+               gamma_cm=0.0, sig_lnc=0.3, f_mis=0.3, sigma_off=0.3, s_off=0.0, c_ell=3.7, c_corr=5.0, m_shear=0.0034, dz_src=0.0)
 QUAD = ("gh", 8, "split", 2)
 ENG = None; FIXED = {}; FREE = []; SC = None; X0 = None
 
@@ -45,27 +58,67 @@ def theta(x):
     th = dict(zip(FREE, x * SC + X0)); th.update(FIXED); return th
 
 
+def ln_gauss_prior(th):
+    """Normalised log density of the Gaussian priors of the free covariance/calibration parameters (truncation at the
+    lower BOUND included in the normalisation)."""
+    lp = 0.0
+    for k, (mu, sd) in PRIORS.items():
+        if k in FREE:
+            lo = BOUNDS[k][0]
+            norm = stats.norm.sf(lo, mu, sd) if k in ("c_ell", "c_corr") else 1.0
+            lp += stats.norm.logpdf(th[k], mu, sd) - np.log(norm)
+    return lp
+
+
 def nll(x):
-    return -float(ENG.loglike(theta(np.asarray(x))))
+    th = theta(np.asarray(x))
+    return -float(ENG.loglike(th)) - ln_gauss_prior(th)
+
+
+def prior_dist(k):
+    """Prior of parameter k as a scipy distribution (for nautilus): Gaussian (PRIORS) truncated to BOUNDS, else flat."""
+    lo, hi = BOUNDS[k]
+    if k in PRIORS:
+        mu, sd = PRIORS[k]
+        return stats.truncnorm((lo - mu) / sd, (hi - mu) / sd, loc=mu, scale=sd)
+    return stats.uniform(lo, hi - lo)
+
+
+def make_engine(x, cov="full", lss_path=None, intr_path=None, **kw):
+    """Engine for a sim_y6.py (or real-data) npz.  Returns (engine, parameter names, truth of the covariance parameters,
+    L(z) model params, intrinsic tables path)."""
+    if cov == "full":
+        from destacking import lss
+        from destacking.paths import OUT_Y6
+        assert "rdz" in x.files, "input has no rdz (sims made before 2026-12-10): rerun the lensing stage, or --cov shape"
+        lssp = lss.load(lss_path); intr = intr_path or os.path.join(OUT_Y6, "cov", "intrinsic_wazp.npz")
+        C = x["C"] + lss.matrix(x["z"], x["R"], **lssp)          # shape noise + L (unmeasured bins are masked by the engine)
+        eng = E.Engine(x["z"], x["l"], x["e"], x["dm"], x["R"], x["d"], C, intr=intr, rdz=x["rdz"], **kw)
+        tc = json.loads(str(x["truth_cov"])) if "truth_cov" in x.files else {}
+        return eng, NAMES, {k: tc.get(k, PRIORS[k][0]) for k in NAMES_COV}, lssp, intr     # c_ell: no true value, prior mean
+    return E.Engine(x["z"], x["l"], x["e"], x["dm"], x["R"], x["d"], x["C"], **kw), NAMES_POP, {}, None, None
 
 
 def main():
     global ENG, FIXED, FREE, SC, X0
-    ap = argparse.ArgumentParser(); ap.add_argument("sim"); ap.add_argument("out"); ap.add_argument("--ncpu", type=int, default=32)
+    ap = argparse.ArgumentParser(); ap.add_argument("sim"); ap.add_argument("out"); ap.add_argument("--ncpu", type=int, default=37)
     ap.add_argument("--fix", default=""); ap.add_argument("--start", default="truth", choices=["truth", "generic"])
     ap.add_argument("--chunk", type=int, default=1000); ap.add_argument("--binavg", type=int, default=4)
     ap.add_argument("--osplit", type=int, default=2)
     ap.add_argument("--rich-err", default="het", choices=["het", "fixed"])   # richness error at the true richness (2026-12-09)
     ap.add_argument("--start-seed", type=int, default=None, help="seed of the random start around the truth (reproducible)")
     ap.add_argument("--start-from", default=None, help="restart L-BFGS-B from the optimum of an earlier fit json (same method)")
+    ap.add_argument("--cov", default="full", choices=["full", "shape"], help="full covariance (default) or shape noise only")
+    ap.add_argument("--lss", default=None, help="L(z) model json (default destacking.lss.DEFAULT)")
+    ap.add_argument("--intr", default=None, help="intrinsic tables (default OUT_Y6/cov/intrinsic_wazp.npz)")
     a = ap.parse_args(); t0 = time.perf_counter()
     x = np.load(a.sim); truth = json.loads(str(x["truth"]))
     gy = gap_rank(x["z"], x["l"], x["dm"])
-    ENG = E.Engine(x["z"], x["l"], x["e"], x["dm"], x["R"], x["d"], x["C"], mass_quad=QUAD[0], K=QUAD[1], off_quad=QUAD[2], O=a.osplit,
-                   chunk=a.chunk, cscatter="gh6", snr_model=os.path.join(HERE, "wazp_snr_model.json"), gap_y=gy, binavg=a.binavg,
-                   rich_err=a.rich_err)
+    kw = dict(mass_quad=QUAD[0], K=QUAD[1], off_quad=QUAD[2], O=a.osplit, chunk=a.chunk, cscatter="gh6",
+              snr_model=os.path.join(HERE, "wazp_snr_model.json"), gap_y=gy, binavg=a.binavg, rich_err=a.rich_err)
+    ENG, names, tcov, lssp, intr = make_engine(x, a.cov, a.lss, a.intr, **kw); truth.update(tcov)
     FIXED = {k: float(v) for k, v in (kv.split("=") for kv in a.fix.split(",") if kv)}
-    FREE = [k for k in NAMES if k not in FIXED]
+    FREE = [k for k in names if k not in FIXED]
     SC = np.array([WIDTH[k] for k in FREE]); X0 = np.array([truth[k] if a.start == "truth" else GENERIC[k] for k in FREE])
     bnds = [((BOUNDS[k][0] - x0) / w, (BOUNDS[k][1] - x0) / w) for k, x0, w in zip(FREE, X0, SC)]
     rng = np.random.default_rng(abs(hash(a.sim)) % 2 ** 31 if a.start_seed is None else a.start_seed)
@@ -124,7 +177,7 @@ def main():
                     max_abs_newton_step_over_sigma=float(np.max(np.abs(step / np.sqrt(np.diag(Ci))))), dlnL_to_peak=float(0.5 * g @ Ci @ g))
     # Laplace evidence with the flat priors BOUNDS (parameters within a step of a bound are left out of the Gaussian
     # integral: laplace_complete False), and the Savage-Dickey Bayes factor for gamma_cm = 0 (Gaussian marginal)
-    lnprior = -sum(np.log(BOUNDS[k][1] - BOUNDS[k][0]) for k in FREE)
+    lnprior = -sum(np.log(BOUNDS[k][1] - BOUNDS[k][0]) for k in FREE if k not in PRIORS)   # Gaussian priors are in nll
     lnZ = None
     if posdef:
         Hp = H / np.outer(SC[inner], SC[inner])
@@ -134,8 +187,9 @@ def main():
         gk, sk = best["gamma_cm"], err[FREE.index("gamma_cm")]
         sd = float(-0.5 * (gk / sk) ** 2 - np.log(np.sqrt(2 * np.pi) * sk) + np.log(BOUNDS["gamma_cm"][1] - BOUNDS["gamma_cm"][0]))
     res = dict(sim=a.sim, N=int(ENG.N), free=FREE, fixed=FIXED, best=best, err=dict(zip(FREE, err.tolist())), truth=truth,
+               cov=a.cov, lss_model=lssp, intr=intr, ln_gauss_prior_at_best=float(ln_gauss_prior(best)),
                cov_scaled=Cs.tolist(), scales=SC.tolist(), hessian_posdef=posdef, success=bool(r.success), message=str(r.message),
-               nit=int(r.nit), calls=ncall[0], seconds=time.perf_counter() - t0, lnL=float(-r.fun), max_abs_grad_scaled=float(np.max(np.abs(r.jac))),
+               nit=int(r.nit), calls=ncall[0], seconds=time.perf_counter() - t0, lnL=float(-r.fun - ln_gauss_prior(best)), ln_post_max=float(-r.fun), max_abs_grad_scaled=float(np.max(np.abs(r.jac))),
                on_bound=[k for k, v_, b in zip(FREE, r.x, bnds) if min(abs(v_ - b[0]), abs(v_ - b[1])) < 1e-3],
                near_bound_no_error=[FREE[i] for i in range(Pf) if i not in inner], convergence=conv, lnZ_laplace=lnZ,
                laplace_complete=bool(len(inner) == Pf), ln_B01_gamma_savage_dickey=sd, quad=QUAD, osplit=a.osplit, binavg=a.binavg, cscatter="gh6", rich_err=a.rich_err,

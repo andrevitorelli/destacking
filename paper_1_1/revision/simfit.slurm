@@ -4,7 +4,7 @@
 #SBATCH --error=slurm_logs/e.%x_%j
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=32
+#SBATCH --cpus-per-task=37
 #SBATCH --mem=96G
 # One realisation end to end: [population] -> lensing -> fit.
 # usage: sbatch --time=02:00:00 --export=ALL,OUTD=...,SEED=2,GAMMA=0.1,POP=1,LARGS="",TAG="",FARGS="" simfit.slurm

@@ -20,7 +20,9 @@ Sources (build_sources.py tables), for each lens within RMAX = 5.3 Mpc:
 Outputs (OUT/<tag>/):
   stakes.pkl   {cluster ID: (6, N) float32: Sigma_crit_eff = 1/<Sigma_crit^-1> (margin weight, NOT the response), e_t, e_x, w, R [Mpc], M = 0} (noshear)
   sums.npz     per lens and radial bin, on the 6-bin (joint) and 16-bin (stack) grids:
-                 noshear: n, sum W, sum w <S^-1> e_t, sum w <S^-1> e_x, sum (w <S^-1>)^2      [clusters and randoms]
+                 noshear: n, sum W, sum w <S^-1> e_t, sum w <S^-1> e_x, sum (w <S^-1>)^2,
+                          sum w <S^-1> d<S^-1>_full/dz                                           [clusters and randoms]
+                 (last row, 2026-12-10: response to a common source-redshift shift, r_cb = row5 / row1)
                  1p, 1m: sum W, sum W e1;  2p, 2m: sum W, sum W e2                               [clusters only]
                -> stack DeltaSigma = sum(w S^-1 e_t) / (R sum W), response R per bin = 0.5 [(We1/W)_1p - (We1/W)_1m
                   + (We2/W)_2p - (We2/W)_2m] / 0.02, boost = (sum W / N)_clusters / (sum W / N)_randoms.
@@ -51,6 +53,7 @@ PROD = Y6_PRODUCTS                      # build_sources.py tables ($DES_Y6_PRODU
 NSIDE = 64
 RMAX = 5.3
 COVER_R = 3.0
+DZ_STEP = 0.01                          # step of the source-redshift derivative (dz response row)
 H0, OM, CLIGHT = 70.0, 0.3, 299792.458
 FAC = 1.6625e18 / 1e12          # c^2/(4 pi G) in Msun/Mpc, and Mpc^2 -> pc^2: Sigma_crit [Msun/pc^2] = FAC * D_s/(D_l D_ls) [1/Mpc]
 
@@ -124,7 +127,11 @@ def one_lens(ra, dec, zl, T, full):
         if v == "noshear":
             e1, e2 = S["e1"][rows][k], S["e2"][rows][k]; t = th[k]
             et = -e1 * np.cos(2 * t) - e2 * np.sin(2 * t); ex = -e1 * np.sin(2 * t) + e2 * np.cos(2 * t)
-            vals = [np.ones_like(W), W, w * iv * et, w * iv * ex, (w * iv) ** 2]
+            # last row: response of the profile to a common shift dz of all source redshifts (the response table
+            # evaluated at mu +- DZ_STEP), r_cb = sum(w Sinv dSfull/dz) / sum W (eSCALE's dz response)
+            xp, xm = xq[k].copy(), xq[k].copy(); xp[:, 0] += DZ_STEP; xm[:, 0] -= DZ_STEP
+            dTr = (Tr(xp) - Tr(xm)) / (2 * DZ_STEP)
+            vals = [np.ones_like(W), W, w * iv * et, w * iv * ex, (w * iv) ** 2, w * iv * dTr]
             out[v] = dict(s6=binsum(R, vals, E6), s16=binsum(R, vals, E16),
                           stake=np.array([np.minimum(1 / iv, 1e30), et, ex, w, R, np.zeros_like(R)], np.float32) if full else None, n=int(k.sum()))
         else:
@@ -187,8 +194,8 @@ def main():
             G["src"][v] = {c: f[c][:] for c in cols + ["pix_start"]}
         print(f"  sources {v}: {len(G['src'][v]['ra'])} [{time.time() - t0:.0f}s]", flush=True)
     # --- measure
-    S6 = {k: np.zeros((nl, 5 if k == "noshear" else 2, 6)) for k in ["noshear", "1p", "1m", "2p", "2m"]}
-    S16 = {k: np.zeros((nl, 5 if k == "noshear" else 2, 16)) for k in S6}
+    S6 = {k: np.zeros((nl, 6 if k == "noshear" else 2, 6)) for k in ["noshear", "1p", "1m", "2p", "2m"]}
+    S16 = {k: np.zeros((nl, 6 if k == "noshear" else 2, 16)) for k in S6}
     nsrc = np.zeros(nl, int); stakes = {}; done = 0
     with mp.get_context("fork").Pool(a.ncpu) as pool:
         for res in pool.imap_unordered(task, range(nc)):
@@ -206,7 +213,7 @@ def main():
                 print(f"  {done}/{nc} clusters (+ randoms) [{(time.time() - t0) / 60:.1f} min]", flush=True)
     pickle.dump(stakes, open(f"{out}/stakes.pkl", "wb"), protocol=4)
     np.savez(f"{out}/sums.npz", edges6=E6, edges16=E16, **{f"s6_{k}": v for k, v in S6.items()}, **{f"s16_{k}": v for k, v in S16.items()},
-             noshear_rows="n, sum W, sum w Sinv e_t, sum w Sinv e_x, sum (w Sinv)^2", sheared_rows="sum W, sum W e")
+             noshear_rows="n, sum W, sum w Sinv e_t, sum w Sinv e_x, sum (w Sinv)^2, sum w Sinv dSfull/dz", sheared_rows="sum W, sum W e")
     np.savez(f"{out}/lenses.npz", n_src=nsrc, **L)
     json.dump(dict(sample=a.sample, margin=a.margin, z_min="1.1 z_l + 0.2" if a.margin == "b" else "z_l", nrand_per_cluster=a.nrand, rmax_mpc=RMAX,
                    cover_r_mpc=COVER_R, cosmology="flat LCDM 70/0.3", weights="W = w <Sigma_crit^-1>^2", response="not applied (stack level)",

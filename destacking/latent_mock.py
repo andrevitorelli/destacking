@@ -18,11 +18,10 @@ from destacking import latent as E
 LN10 = np.log(10.0)
 
 
-def lss_matrix(z, R, lnA=4.532, q=0.802, s=-0.649, lnlam=-0.761):
-    """Smooth LSS covariance L(z) (N, B, B), the form of paper_1_1/revision/lss_cov_wazp.py (defaults: placeholder values)."""
-    s2 = np.exp(lnA) * ((1 + np.asarray(z))[:, None] / 1.18) ** q * (np.asarray(R)[None, :] / 1.5) ** s
-    sd = np.sqrt(s2); rho = np.exp(-np.abs(np.log(R)[:, None] - np.log(R)[None, :]) / np.exp(lnlam))
-    return sd[:, :, None] * sd[:, None, :] * rho[None]
+def lss_matrix(z, R, lnA=4.532, q=0.802, s=-0.649, lnlam=-0.761, z_floor=None):
+    """Smooth LSS covariance L(z) (N, B, B), destacking.lss.matrix (defaults: eSCALE values, placeholders for mocks)."""
+    from destacking import lss
+    return lss.matrix(z, R, lnA, q, s, lnlam, z_floor)
 
 
 def draw_mock(theta, N, seed, R=None, binavg=4, intr=None, zrange=(0.1, 0.65), lam_min=25.0,

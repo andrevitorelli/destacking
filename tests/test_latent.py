@@ -104,6 +104,20 @@ def test_intrinsic_tables_relative_shape_covariance():
     assert np.all(np.diff(sd, axis=-1) < 0) and 0.03 < sd.max() < 0.3   # shape scatter largest in the inner bins
 
 
+def test_lss_matrix_floor_and_positive_definite():
+    """destacking.lss: positive definite at every redshift, held constant below z_floor, growing above it for q > 0."""
+    from destacking import lss
+    p = dict(lnA=3.9, q=5.0, s=-0.5, lnlam=-0.6, z_floor=0.275)
+    L = lss.matrix(np.array([0.06, 0.2, 0.275, 0.5, 0.7]), R6, **p)
+    assert np.all(np.linalg.eigvalsh(L) > 0)
+    assert np.allclose(L[0], L[2]) and np.allclose(L[1], L[2])
+    assert np.all(np.diagonal(L[3]) > np.diagonal(L[2])) and np.all(np.diagonal(L[4]) > np.diagonal(L[3]))
+    n = 20000; d = lss.draw(np.full(n, 0.4), R6, p, np.random.default_rng(0)); L4 = lss.matrix([0.4], R6, **p)[0]
+    sd = np.sqrt(np.diag(L4)); rho = L4 / np.outer(sd, sd)
+    se = np.outer(sd, sd) * np.sqrt((1 + rho ** 2) / n)                   # standard error of a sample covariance element
+    assert np.max(np.abs(np.cov(d.T) - L4) / se) < 4.0
+
+
 # --------------------------------------------------------------------------------------------- slow: bias test
 N_PROD = 15333        # full-sample size of the DES Y6 WaZP analysis (errors quoted in its units)
 FREE = ["a", "b", "b_z", "sig_lnlam", "c0", "alpha_cm", "beta_cm", "gamma_cm", "sig_lnc", "f_mis", "sigma_off", "s_off",

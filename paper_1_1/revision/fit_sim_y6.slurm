@@ -4,7 +4,7 @@
 #SBATCH --error=slurm_logs/e.%x_%j
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=32
+#SBATCH --cpus-per-task=37
 #SBATCH --mem=64G
 # usage: sbatch --time=HH:MM:SS --export=ALL,SIM=...npz,OUTJ=...json,ARGS="" fit_sim_y6.slurm
 # Submit from paper_1_1/revision (mkdir -p slurm_logs).  Site settings: account/partition via sbatch options or SBATCH_ACCOUNT /

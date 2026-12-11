@@ -49,12 +49,19 @@ Lensing (stage `lensing`, on a computing cluster: needs the Y6 source tables of 
   * measured about the catalogue position with measure_y6.py's estimator and margin-b weights: per bin
       Delta Sigma = sum(w S^-1 e_t) / sum(w S^-1 S_full^-1),  var = sigma_e^2 sum((w S^-1)^2) / sum(w S^-1 S_full^-1)^2   (population sigma_e^2),
     with S^-1 the margin-b <Sigma_crit^-1> (weight) and S_full^-1 the same over z > z_l (response; fix 2026-12-09, see measure_y6),
-    bins with fewer than MIN_SRC sources are unmeasured.  No large-scale-structure noise (as paper 1.1).
+    bins with fewer than MIN_SRC sources are unmeasured;
+  * since 2026-12-10, the covariance terms the likelihood assumes beyond shape noise (destacking.latent, intr=):
+    large-scale-structure noise drawn from L(z_c) (destacking.lss, the WaZP random-point model, held below its z_floor)
+    and correlated-halo noise drawn from c_corr b_h(M_true, z_c) T(z_c) (intrinsic_wazp.npz), both Gaussian, independent
+    between clusters; halo-shape variation is the triaxial haloes themselves (no extra term).  The saved C is shape noise
+    only (as on real data; the fit adds L).  Also saved: rdz, each cluster's response to a common source-redshift shift
+    (sums6 row 6 / row 1), for the dz_src nuisance; the truth of the nuisances is m_shear = dz_src = 0.
 
 usage:
   python sim_y6.py population OUT_DIR SEED [--gamma G] [--truth truth.json] [--shapes bon15hydro|bon15|uniform] [--orient-eps EPS]
                              [--u-model het|fixed] [--paired-rng]   (test options, 2026-12-10)
   python sim_y6.py lensing    OUT_DIR SEED [--ncpu 32] [--spherical] [--first N] [--test-noiseless] [--exact-z] [--shape-free]
+                             [--lss JSON] [--intr NPZ] [--c-corr 1.4] [--no-cov-noise]
   -> OUT_DIR/pop_{SEED}.npz, OUT_DIR/sim_{SEED}.npz (engine inputs: z, l, e, dm, R, d, C + truth), "DONE ..." lines.
 """
 import argparse
@@ -321,7 +328,10 @@ def lens_one(k):
         zs = np.full_like(zs, np.exp(M.LSG[0]))
     xq = np.c_[zp, np.log(np.clip(zs, np.exp(M.LSG[0]), np.exp(M.LSG[-1])))]
     inv = G["T"][k][0](xq); invr = G["T"][k][1](xq)
-    keep = inv > 0; rows, sep, zp, zs, w, inv, invr = rows[keep], sep[keep], zp[keep], zs[keep], w[keep], inv[keep], invr[keep]
+    xp, xm = xq.copy(), xq.copy(); xp[:, 0] += M.DZ_STEP; xm[:, 0] -= M.DZ_STEP
+    dinvr = (G["T"][k][1](xp) - G["T"][k][1](xm)) / (2 * M.DZ_STEP)              # d S_full^-1 / dz (dz response)
+    keep = inv > 0
+    rows, sep, zp, zs, w, inv, invr, dinvr = rows[keep], sep[keep], zp[keep], zs[keep], w[keep], inv[keep], invr[keep], dinvr[keep]
     n = len(rows)
     if G["noiseless"]:
         e0 = np.zeros(n, complex); zt = zp.copy()
@@ -354,11 +364,12 @@ def lens_one(k):
     th = np.asarray(M.xd.equatorial_to_polar(gal[:, 0], gal[:, 1], np.radians(ra), np.radians(dec))["theta"]) + np.pi / 2
     et = -e.real * np.cos(2 * th) - e.imag * np.sin(2 * th); ex = -e.real * np.sin(2 * th) + e.imag * np.cos(2 * th)
     R = sep * M.da(zl); W = w * inv * invr; wi = w * inv
-    vals = [np.ones(n), W, wi * et, wi * ex, wi ** 2, wi ** 2 * np.abs(e) ** 2 / 2]
+    vals = [np.ones(n), W, wi * et, wi * ex, wi ** 2, wi ** 2 * np.abs(e) ** 2 / 2, wi * dinvr]
     return k, dict(s6=np.array(M.binsum(R, vals, M.E6)), s16=np.array(M.binsum(R, vals, M.E16)), n=n)
 
 
-def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefree=False):
+def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefree=False, lss_json=None, intr=None,
+            c_corr=1.4, cov_noise=True):
     import multiprocessing as mp
     import h5py
     sys.path.insert(0, os.path.join(HERE, "y6"))
@@ -386,12 +397,16 @@ def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefre
     G["T"] = [tabs[i] for i in inv_idx]
     sys.path.insert(0, HERE)
     from destacking import latent as E
-    eng = E.Engine(P["z"][:N], P["l"][:N], P["e"][:N], P["dm"][:N], R6, np.zeros((N, 6)), np.tile(np.eye(6), (N, 1, 1)), mass_quad="gh", K=4)
+    from destacking import lss
+    from destacking.paths import OUT_Y6
+    intr = intr or os.path.join(OUT_Y6, "cov", "intrinsic_wazp.npz"); lssp = lss.load(lss_json)
+    eng = E.Engine(P["z"][:N], P["l"][:N], P["e"][:N], P["dm"][:N], R6, np.zeros((N, 6)), np.tile(np.eye(6), (N, 1, 1)), mass_quad="gh", K=4,
+                   intr=intr)
     G["bias"] = eng.bias(P["z"][:N], P["logM"][:N])
     Rg = np.logspace(-2.5, 1.0, 120); G["lnR2h"] = np.log(Rg)
     G["ds2h"] = np.asarray(xm.Delta_Sigma_l(P["z"][:N], Rg) / 1e12, float).reshape(N, len(Rg))
     print(f"tables ready [{time.time() - t0:.0f}s]", flush=True)
-    S6 = np.full((N, 6, 6), np.nan); S16 = np.full((N, 6, 16), np.nan); nsrc = np.zeros(N, int); done = 0
+    S6 = np.full((N, 7, 6), np.nan); S16 = np.full((N, 7, 16), np.nan); nsrc = np.zeros(N, int); done = 0
     with mp.get_context("fork").Pool(ncpu) as pool:
         for k, r in pool.imap_unordered(lens_one, range(N), chunksize=4):
             if r is not None:
@@ -408,13 +423,26 @@ def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefre
     with np.errstate(invalid="ignore", divide="ignore"):
         d = S6[:, 2] / S6[:, 1]; var = s2 * S6[:, 4] / S6[:, 1] ** 2
     meas = cov_ok[:, None] & (S6[:, 0] >= MIN_SRC)
-    d = np.where(meas, d, np.nan); var = np.where(meas, var, np.nan)
+    # covariance noise beyond shape noise (see module docstring): LSS from L(z_c), correlated haloes at the true mass
+    noise_terms = []
+    if cov_noise and not (noiseless or shapefree):
+        rng = np.random.default_rng([20261210, seed, 11])
+        z_, m_ = P["z"][:N], P["logM"][:N]
+        d = d + lss.draw(z_, R6, lssp, rng)
+        Cc = c_corr * eng.bh(z_, m_)[:, None, None] * eng.Tc.astype(float)
+        d = d + np.einsum("nab,nb->na", np.linalg.cholesky(Cc + 1e-9 * np.eye(6)), rng.normal(size=(N, 6)))
+        noise_terms = ["lss", "corr"]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rdz = S6[:, 6] / S6[:, 1]
+    d = np.where(meas, d, np.nan); var = np.where(meas, var, np.nan); rdz = np.where(meas, rdz, 0.0)
     C = np.zeros((N, 6, 6)); C[:, np.arange(6), np.arange(6)] = np.where(meas, var, 1.0)
     keep = meas.any(1)
     tag = ("_sph" if spherical else "") + ("_noiseless" if noiseless else "") + ("_exactz" if exactz else "") + ("_shapefree" if shapefree else "") + (f"_first{first}" if first else "")
     sel = {k: P[k][:N][keep] for k in ("ID", "z", "l", "e", "dm", "logM", "lc", "mis", "roff", "u", "y", "log10_snr")}
-    np.savez(f"{out}/sim_{seed}{tag}.npz", R=R6, d=d[keep], C=C[keep], sums6=S6[keep], sums16=S16[keep], n_src=nsrc[keep],
-             bias=G["bias"][keep], sigma_e2=s2, truth=P["truth"], truth_gen=P["truth_gen"], **sel)
+    truth_cov = dict(c_corr=c_corr if "corr" in noise_terms else 0.0, m_shear=0.0, dz_src=0.0, noise_terms=noise_terms,
+                     lss_model=lssp, intr=os.path.basename(intr))
+    np.savez(f"{out}/sim_{seed}{tag}.npz", R=R6, d=d[keep], C=C[keep], rdz=rdz[keep], sums6=S6[keep], sums16=S16[keep], n_src=nsrc[keep],
+             bias=G["bias"][keep], sigma_e2=s2, truth=P["truth"], truth_gen=P["truth_gen"], truth_cov=json.dumps(truth_cov), **sel)
     print(f"lensing seed {seed}{tag}: {keep.sum()} of {N} clusters measured ({(~cov_ok).sum()} outside the Y6 coverage cut); "
           f"bins measured {meas[keep].mean():.3f}; median sources {np.median(nsrc[keep]):.0f} [{(time.time() - t0) / 60:.1f} min]", flush=True)
     print(f"DONE lensing {seed}{tag}", flush=True)
@@ -431,6 +459,10 @@ if __name__ == "__main__":
     ap.add_argument("--orient-eps", type=float, default=0.0)
     ap.add_argument("--u-model", default="het", choices=["het", "fixed"])     # test: u under the pre-2026-12-09 pi_c
     ap.add_argument("--paired-rng", action="store_true")                      # FixedStream draws (paired populations)
+    ap.add_argument("--lss", default=None, help="L(z) model json (lss_cov_wazp.py; default destacking.lss.DEFAULT)")
+    ap.add_argument("--intr", default=None, help="intrinsic tables (intrinsic_wazp.py; default OUT_Y6/cov/intrinsic_wazp.npz)")
+    ap.add_argument("--c-corr", type=float, default=1.4, help="amplitude of the correlated-halo noise (eSCALE fit: 1.4)")
+    ap.add_argument("--no-cov-noise", action="store_true", help="test: shape noise only (no LSS / correlated-halo draws)")
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
     if a.stage == "population":
         tr = json.load(open(a.truth)) if a.truth else {}
@@ -438,4 +470,5 @@ if __name__ == "__main__":
             tr["gamma_cm"] = a.gamma
         population(a.out, a.seed, tr, a.shapes, a.orient_eps, a.u_model, a.paired_rng)
     else:
-        lensing(a.out, a.seed, a.ncpu, a.spherical, a.first, a.test_noiseless, a.exact_z, a.shape_free)
+        lensing(a.out, a.seed, a.ncpu, a.spherical, a.first, a.test_noiseless, a.exact_z, a.shape_free, a.lss, a.intr,
+                a.c_corr, not a.no_cov_noise)
