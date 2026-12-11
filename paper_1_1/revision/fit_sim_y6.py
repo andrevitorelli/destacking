@@ -129,10 +129,20 @@ def main():
     P = len(FREE); h = 0.2; ncall = [0]; it = [0]
     print(f"N={ENG.N}, free {FREE}, fixed {FIXED}, start {a.start}; engine ready [{time.perf_counter() - t0:.0f}s]", flush=True)
     with mp.get_context("fork").Pool(min(a.ncpu, 2 * P + 1)) as pool:
+        lb, ub = np.array([b_[0] for b_ in bnds]), np.array([b_[1] for b_ in bnds])
+
         def fg(xx):
-            pts = [xx] + [xx + s * h * np.eye(P)[j] for j in range(P) for s in (1, -1)]
+            # central differences, one-sided at a bound: stencil points are clipped to the bounds and the difference is
+            # divided by their actual spacing (a point beyond a bound can be invalid, e.g. c_ell < 0 gives a covariance
+            # that is not positive definite, lnL = -inf, and an infinite gradient that stops L-BFGS-B; found 2026-12-11)
+            up = [np.minimum(xx + h * np.eye(P)[j], ub) for j in range(P)]
+            dn = [np.maximum(xx - h * np.eye(P)[j], lb) for j in range(P)]
+            pts = [xx] + [q for j in range(P) for q in (up[j], dn[j])]
             v = np.array(pool.map(nll, pts)); ncall[0] += len(pts)
-            return v[0], np.array([(v[1 + 2 * j] - v[2 + 2 * j]) / (2 * h) for j in range(P)])
+            g = np.array([(v[1 + 2 * j] - v[2 + 2 * j]) / (up[j][j] - dn[j][j]) for j in range(P)])
+            if not np.all(np.isfinite(g)):
+                print(f"WARNING: non-finite gradient for {[FREE[j] for j in np.flatnonzero(~np.isfinite(g))]}", flush=True)
+            return v[0], g
 
         def cb(xx):
             it[0] += 1; th = theta(xx)
