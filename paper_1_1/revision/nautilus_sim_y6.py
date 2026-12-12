@@ -58,15 +58,15 @@ def main():
     for j, k in enumerate(FREE):
         o = np.argsort(pts[:, j]); c = np.cumsum(w[o])
         q[k] = [float(np.interp(t, c, pts[o, j])) for t in (0.16, 0.5, 0.84)]
-    mean = (w[:, None] * pts).sum(0); cov = np.cov(pts.T, aweights=w)
+    mean = (w[:, None] * pts).sum(0); pcov = np.cov(pts.T, aweights=w)
     np.savez(f"{a.out}.npz", points=pts, log_w=lw, log_l=ll, names=np.array(FREE))
     res = dict(sim=a.sim, N=int(ENG.N), free=FREE, fixed=FIXED, log_z=float(smp.log_z), n_like=int(smp.n_like), n_eff=float(smp.n_eff),
-               quantiles_16_50_84=q, mean=dict(zip(FREE, mean.tolist())), cov=cov.tolist(), truth=truth,
+               quantiles_16_50_84=q, mean=dict(zip(FREE, mean.tolist())), post_cov=pcov.tolist(), truth=truth,
                seconds=time.perf_counter() - t0, binavg=a.binavg, osplit=a.osplit, quad=F.QUAD, cscatter="gh6",
                priors={k: (["gauss_trunc", *F.PRIORS[k], *F.BOUNDS[k]] if k in F.PRIORS else ["flat", *F.BOUNDS[k]]) for k in FREE},
                rich_err=a.rich_err, cov=a.cov, lss_model=lssp, intr=intr)
     json.dump(res, open(f"{a.out}.json", "w"), indent=1)
-    print("  ".join(f"{k} {q[k][1]:+.4f} (+{q[k][2] - q[k][1]:.4f}/-{q[k][1] - q[k][0]:.4f})" + (f" [truth {truth[k]:+.4f}]" if truth else "") for k in FREE), flush=True)
+    print("  ".join(f"{k} {q[k][1]:+.4f} (+{q[k][2] - q[k][1]:.4f}/-{q[k][1] - q[k][0]:.4f})" + (f" [truth {truth[k]:+.4f}]" if truth and k in truth else "") for k in FREE), flush=True)
     print(f"DONE nautilus: log Z {smp.log_z:.2f}, {smp.n_like} calls, n_eff {smp.n_eff:.0f}, {res['seconds'] / 3600:.1f} h", flush=True)
 
 
