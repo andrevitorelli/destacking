@@ -3,6 +3,7 @@ usage: python corner_naut.py NAUT_STEM FIT_JSON OUT_PNG"""
 import json, sys
 import numpy as np, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 import corner
+from scipy import stats
 stem, fitf, out = sys.argv[1:4]
 a = json.load(open(stem + '.json')); b = json.load(open(fitf)); d = np.load(stem + '.npz')
 names = list(d['names']); w = np.exp(d['log_w'] - d['log_w'].max()); w /= w.sum()
@@ -24,9 +25,23 @@ kw = dict(labels=lab, range=rng, bins=30, smooth=1.0, levels=(0.393, 0.865), plo
 fig = corner.corner(X, weights=w, color='#4C72B0', fill_contours=True, **kw)
 corner.corner(Y, fig=fig, color='#DD8452', fill_contours=False, contour_kwargs=dict(linewidths=1.2), **kw)
 corner.overplot_lines(fig, truth, color='k', ls='--', lw=1)
+# prior on the diagonal (same density normalisation as the posterior histograms) and the gain in width
+K = len(free); axes = np.array(fig.axes).reshape(K, K)
+for i, k in enumerate(free):
+    pb = a['priors'][k]
+    if pb[0] == 'flat':
+        dist = stats.uniform(pb[1], pb[2] - pb[1])
+    else:
+        mu, sd, lo, hi = pb[1:5]; dist = stats.truncnorm((lo - mu) / sd, (hi - mu) / sd, loc=mu, scale=sd)
+    g = np.linspace(*rng[i], 400); ax = axes[i, i]
+    ax.plot(g, dist.pdf(g), color='#55A868', lw=2)
+    mpost = np.sum(w * X[:, i]); spost = np.sqrt(np.sum(w * (X[:, i] - mpost) ** 2))
+    ax.set_title(f'prior/post. width {dist.std() / spost:.0f}' if dist.std() / spost >= 10 else f'prior/post. width {dist.std() / spost:.1f}',
+                 fontsize=12, color='#2E7D32' if dist.std() / spost > 2 else 'crimson')
 fig.legend(handles=[matplotlib.patches.Patch(color='#4C72B0', alpha=0.6, label='nautilus (1σ, 2σ)'),
                     matplotlib.lines.Line2D([], [], color='#DD8452', label='ML + Hessian Gaussian'),
-                    matplotlib.lines.Line2D([], [], color='k', ls='--', label='truth (none for c_ell)')],
+                    matplotlib.lines.Line2D([], [], color='k', ls='--', label='truth (none for c_ell)'),
+                    matplotlib.lines.Line2D([], [], color='#55A868', lw=2, label='prior (diagonal); titles: prior sd / posterior sd')],
            loc='upper right', fontsize=20, bbox_to_anchor=(0.95, 0.95))
 fig.suptitle(f"Realisation 4 (γ_cm = 0, N = {a['N']}): nautilus posterior vs ML + Hessian", fontsize=24, y=1.0)
 fig.savefig(out, dpi=60, bbox_inches='tight')
