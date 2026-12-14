@@ -17,6 +17,7 @@ Richness error e = NGALS_UNC / NGALS / ln 10 (per cluster, catalogue); z = ZPHOT
 The likelihood adds the large-scale-structure covariance L(z) and the intrinsic terms (destacking.latent).
 
 usage: python real_y6.py MEAS_DIR SAMPLE.fits OUT.npz [--nboot 200]
+       sbatch --job-name=real_y6 --cpus-per-task=2 --export=ALL,CMD="real_y6.py MEAS_DIR SAMPLE.fits OUT.npz" pyjob.slurm
 """
 import argparse
 import json
@@ -52,6 +53,7 @@ def boost_curve(n16_c, n16_r, nc, nr):
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("meas"); ap.add_argument("sample"); ap.add_argument("out")
     ap.add_argument("--nboot", type=int, default=200)
+    ap.add_argument("--ncpu", type=int, default=1, help="ignored (single process; accepted for pyjob.slurm)")
     a = ap.parse_args()
     S = np.load(f"{a.meas}/sums.npz"); L = np.load(f"{a.meas}/lenses.npz")
     assert "dSfull/dz" in str(S["noshear_rows"]), "measurement without the dz-response row: rerun measure_y6.py"
