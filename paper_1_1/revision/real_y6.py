@@ -7,7 +7,7 @@ to include the sample's z < 0.1 clusters), from the clusters of the stack and th
     stack from all its sources in all radial bins (per-bin values are too noisy in the sparse inner bins);
   * random-point signal DS_rand,s = sum(w <S^-1> e_t) / (R_s sum W) over the stack's randoms, per radial bin;
   * boost B_s(R) = (sum W / N)_clusters / (sum W / N)_randoms on the 16-bin grid, fitted with 1 + B0 (R / 1 Mpc)^alpha
-    (cluster-bootstrap errors) and evaluated at the 6 fit radii.
+    (cluster-bootstrap errors; B0 >= 0, alpha <= 0) and evaluated at the 6 fit radii.
 Per cluster c in stack s and radial bin b (6 bins, 0.19-5.25 Mpc):
     d = B_s(R_b) [ sum(w <S^-1> e_t) / (R_s sum W) - DS_rand,s ],
     var = B_s(R_b)^2 sigma_e^2 sum((w <S^-1>)^2) / (R_s sum W)^2      (population sigma_e^2, as the simulations),
@@ -95,14 +95,18 @@ def main():
             pk = rng.choice(len(rows), len(rows)); pr = rows[pk]; prr = np.concatenate([rnd_of[j] for j in mem[pk]])
             Bb.append(boost_curve(n16[pr].sum(0), n16[prr].sum(0), len(pr), len(prr)))
         Bsd = np.nanstd(np.array(Bb), 0); ok = np.isfinite(Bc) & (Bsd > 0)
-        (B0, al), _ = curve_fit(lambda R, B0, al: 1 + B0 * R ** al, R16[ok], Bc[ok], p0=(0.05, -1.0), sigma=Bsd[ok], absolute_sigma=True, maxfev=20000)
+        # physical form: B >= 1 and falling with R (B0 >= 0, alpha <= 0); unbounded fits of three noisy stacks went to
+        # B0 < 0, alpha > 0 (B < 1, falling outward), found 2026-12-14
+        (B0, al), _ = curve_fit(lambda R, B0, al: 1 + B0 * R ** al, R16[ok], Bc[ok], p0=(0.05, -1.0), sigma=Bsd[ok], absolute_sigma=True,
+                                bounds=([0.0, -6.0], [np.inf, 0.0]), maxfev=20000)
         B6 = 1 + B0 * R6 ** al
         x = n6[rows]
         with np.errstate(invalid="ignore", divide="ignore"):
             d[mem] = B6 * (x[:, 2] / (Rs * x[:, 1]) - ds_rand)
             var[mem] = B6 ** 2 * s2 * x[:, 4] / (Rs * x[:, 1]) ** 2
             rdz[mem] = x[:, 5] / x[:, 1]
-        stacks[s] = dict(n=len(rows), R=float(Rs), B0=float(B0), alpha=float(al), B6=B6.tolist(), ds_rand6=ds_rand.tolist())
+        stacks[s] = dict(n=len(rows), R=float(Rs), B0=float(B0), alpha=float(al), B6=B6.tolist(), ds_rand6=ds_rand.tolist(),
+                         B16=Bc.tolist(), B16_sd=Bsd.tolist(), R16=R16.tolist())
         print(f"{s:14s} N {len(rows):5d}  R {Rs:.4f}  B(R6) {np.round(B6, 3).tolist()}  DS_rand {np.round(ds_rand, 2).tolist()}", flush=True)
 
     nsrc_b = n6[ci][:, 0]
