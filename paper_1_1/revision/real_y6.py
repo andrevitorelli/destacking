@@ -53,7 +53,7 @@ def boost_curve(n16_c, n16_r, nc, nr):
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("meas"); ap.add_argument("sample"); ap.add_argument("out")
     ap.add_argument("--nboot", type=int, default=200)
-    ap.add_argument("--boost-norm", action="store_true", help="fit the boost with a free outer level A and apply B / A")
+    ap.add_argument("--boost-norm", action="store_true", help="boost relative to the outer level A (mean raw boost at R >= 2.5 Mpc): fit and apply B / A")
     ap.add_argument("--ncpu", type=int, default=1, help="ignored (single process; accepted for pyjob.slurm)")
     a = ap.parse_args()
     S = np.load(f"{a.meas}/sums.npz"); L = np.load(f"{a.meas}/lenses.npz")
@@ -99,10 +99,13 @@ def main():
         # physical form: B >= 1 and falling with R (B0 >= 0, alpha <= 0); unbounded fits of three noisy stacks went to
         # B0 < 0, alpha > 0 (B < 1, falling outward), found 2026-12-14
         if a.boost_norm:
-            # free outer level A: B(R) = A [1 + B0 R^alpha]; the applied boost is 1 + B0 R^alpha (dilution relative to the
-            # source density at large radius around the clusters, not relative to the random points)
-            (A, B0, al), _ = curve_fit(lambda R, A, B0, al: A * (1 + B0 * R ** al), R16[ok], Bc[ok], p0=(1.0, 0.05, -1.0), sigma=Bsd[ok],
-                                       absolute_sigma=True, bounds=([0.8, 0.0, -6.0], [1.2, np.inf, 0.0]), maxfev=20000)
+            # outer level A = inverse-variance mean of the raw boost at R >= 2.5 Mpc (the outer three 16-bin radii); the boost is
+            # fitted to B / A, i.e. the dilution relative to the source density at large radius around the stack's clusters
+            # instead of relative to the random points (raw outer boosts ~0.98 on WaZP Y6).  A is measured, not fitted: a free A
+            # is degenerate with a shallow slope at z < 0.3 (it ran to 0.8 in one stack, 2026-12-14).
+            o = ok & (R16 >= 2.5); A = float(np.sum(Bc[o] / Bsd[o] ** 2) / np.sum(1 / Bsd[o] ** 2))
+            (B0, al), _ = curve_fit(lambda R, B0, al: 1 + B0 * R ** al, R16[ok], Bc[ok] / A, p0=(0.05, -1.0), sigma=Bsd[ok] / A,
+                                    absolute_sigma=True, bounds=([0.0, -6.0], [np.inf, 0.0]), maxfev=20000)
         else:
             A = 1.0
             (B0, al), _ = curve_fit(lambda R, B0, al: 1 + B0 * R ** al, R16[ok], Bc[ok], p0=(0.05, -1.0), sigma=Bsd[ok], absolute_sigma=True,
