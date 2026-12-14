@@ -1,0 +1,123 @@
+"""Real-data input for the latent likelihood: the WaZP Y6 measurement (measure_y6.py on wazp_sample_y6.fits) in the
+format of a sim_y6.py realisation, so fit_sim_y6.py and nautilus_sim_y6.py read either (paper 1.1 referee response).
+
+Per stack s (paper 1.1 stacks, destacking.data.assign_stack_bins: 3 z x 4 NGALS x 2 Delta m; the lowest z edge is lowered
+to include the sample's z < 0.1 clusters), from the clusters of the stack and their random points:
+  * shear response R_s = 0.5 [ (sum W e1 / sum W)_1p - (..)_1m + (sum W e2 / sum W)_2p - (..)_2m ] / 0.02, one value per
+    stack from all its sources in all radial bins (per-bin values are too noisy in the sparse inner bins);
+  * random-point signal DS_rand,s = sum(w <S^-1> e_t) / (R_s sum W) over the stack's randoms, per radial bin;
+  * boost B_s(R) = (sum W / N)_clusters / (sum W / N)_randoms on the 16-bin grid, fitted with 1 + B0 (R / 1 Mpc)^alpha
+    (cluster-bootstrap errors) and evaluated at the 6 fit radii.
+Per cluster c in stack s and radial bin b (6 bins, 0.19-5.25 Mpc):
+    d = B_s(R_b) [ sum(w <S^-1> e_t) / (R_s sum W) - DS_rand,s ],
+    var = B_s(R_b)^2 sigma_e^2 sum((w <S^-1>)^2) / (R_s sum W)^2      (population sigma_e^2, as the simulations),
+    rdz = (sum w <S^-1> d<S^-1>_full/dz) / sum W                         (response to a common source-redshift shift),
+bins with fewer than MIN_SRC sources unmeasured; clusters below the coverage cut (< 80% of a 3 Mpc disc) dropped.
+Richness error e = NGALS_UNC / NGALS / ln 10 (per cluster, catalogue); z = ZPHOT; l = log10 NGALS; dm = DELTA_M_I.
+The likelihood adds the large-scale-structure covariance L(z) and the intrinsic terms (destacking.latent).
+
+usage: python real_y6.py MEAS_DIR SAMPLE.fits OUT.npz [--nboot 200]
+"""
+import argparse
+import json
+import os
+import sys
+
+import h5py
+import numpy as np
+from astropy.io import fits
+from astropy.table import Table
+from scipy.optimize import curve_fit
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", ".."))
+from destacking.data import STACK_NG_EDGES, STACK_Z_EDGES, assign_stack_bins   # noqa: E402
+from destacking.paths import WAZP_CAT, Y6_PRODUCTS                            # noqa: E402
+
+MIN_SRC, COVER_MIN = 10, 0.8
+R6 = np.logspace(-0.6, 0.6, 6)
+
+
+def response(sh, rows):
+    """Whole-stack metadetect response from the sheared sums of the cluster rows (all radial bins)."""
+    m = {k: sh[k][rows].sum((0, 2)) for k in ("1p", "1m", "2p", "2m")}          # (sum W, sum W e)
+    e = {k: v[1] / v[0] for k, v in m.items()}
+    return 0.5 * ((e["1p"] - e["1m"]) + (e["2p"] - e["2m"])) / 0.02
+
+
+def boost_curve(n16_c, n16_r, nc, nr):
+    return (n16_c[1] / nc) / (n16_r[1] / nr)
+
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument("meas"); ap.add_argument("sample"); ap.add_argument("out")
+    ap.add_argument("--nboot", type=int, default=200)
+    a = ap.parse_args()
+    S = np.load(f"{a.meas}/sums.npz"); L = np.load(f"{a.meas}/lenses.npz")
+    assert "dSfull/dz" in str(S["noshear_rows"]), "measurement without the dz-response row: rerun measure_y6.py"
+    E16 = S["edges16"]; R16 = np.sqrt(E16[:-1] * E16[1:])
+    # lens rows are not ordered by type: 'parent' is the sample row of a cluster and of each of its random points
+    ci = np.flatnonzero(L["type"] == 0); ci = ci[np.argsort(L["parent"][ci])]
+    assert np.array_equal(L["parent"][ci], np.arange(len(ci))), "cluster lens rows do not cover the sample rows"
+    ri = np.flatnonzero(L["type"] == 1); ri = ri[np.argsort(L["parent"][ri], kind="stable")]
+    cuts = np.searchsorted(L["parent"][ri], np.arange(len(ci) + 1))
+    rnd_of = {j: ri[cuts[j]:cuts[j + 1]] for j in range(len(ci))}           # sample row -> random lens rows
+    n6, n16 = S["s6_noshear"], S["s16_noshear"]
+    sh = {k: S[f"s6_{k}"] for k in ("1p", "1m", "2p", "2m")}
+
+    samp = Table.read(a.sample); assert np.array_equal(np.asarray(samp["ID"]), np.asarray(L["id"][ci])), "sample/lens order differs"
+    cat = fits.open(WAZP_CAT)[1].data
+    pos = {i: k for k, i in enumerate(np.asarray(cat["ID"]))}; k = np.array([pos[i] for i in np.asarray(samp["ID"])])
+    z = np.asarray(cat["ZPHOT"][k], float); ng = np.asarray(cat["NGALS"][k], float); ngu = np.asarray(cat["NGALS_UNC"][k], float)
+    dm = np.asarray(cat["DELTA_M_I"][k], float); snr = np.asarray(cat["SNR"][k], float); incosmo = np.asarray(cat["IN_COSMO"][k])
+
+    zed = STACK_Z_EDGES.copy(); zed[0] = min(zed[0], z.min() - 1e-6)
+    zb, nb, db, _, name = assign_stack_bins(z, ng, dm, z_edges=zed, ng_edges=STACK_NG_EDGES)
+    assert np.all(name != ""), "clusters without a stack"
+
+    # population shape noise, exactly as sim_y6.lensing (4e6 sources, seed 2)
+    with h5py.File(f"{Y6_PRODUCTS}/sources_noshear.h5", "r") as f:
+        w_, e1, e2 = f["w"][:], f["e1"][:], f["e2"][:]
+    ii = np.sort(np.random.default_rng(2).choice(len(w_), 4000000, replace=False))
+    ww = w_[ii].astype(float); s2 = float((ww ** 2 * (e1[ii].astype(float) ** 2 + e2[ii].astype(float) ** 2) / 2).sum() / (ww ** 2).sum())
+
+    N = len(ci); d = np.full((N, 6), np.nan); var = np.full((N, 6), np.nan); rdz = np.zeros((N, 6)); stacks = {}
+    rng = np.random.default_rng(20261214)
+    for s in np.unique(name):
+        mem = np.flatnonzero(name == s); rows = ci[mem]; rr = np.concatenate([rnd_of[j] for j in mem])
+        Rs = response(sh, rows)
+        r6 = n6[rr].sum(0); ds_rand = r6[2] / (Rs * r6[1])
+        Bc = boost_curve(n16[rows].sum(0), n16[rr].sum(0), len(rows), len(rr))
+        Bb = []
+        for _ in range(a.nboot):
+            pk = rng.choice(len(rows), len(rows)); pr = rows[pk]; prr = np.concatenate([rnd_of[j] for j in mem[pk]])
+            Bb.append(boost_curve(n16[pr].sum(0), n16[prr].sum(0), len(pr), len(prr)))
+        Bsd = np.nanstd(np.array(Bb), 0); ok = np.isfinite(Bc) & (Bsd > 0)
+        (B0, al), _ = curve_fit(lambda R, B0, al: 1 + B0 * R ** al, R16[ok], Bc[ok], p0=(0.05, -1.0), sigma=Bsd[ok], absolute_sigma=True, maxfev=20000)
+        B6 = 1 + B0 * R6 ** al
+        x = n6[rows]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            d[mem] = B6 * (x[:, 2] / (Rs * x[:, 1]) - ds_rand)
+            var[mem] = B6 ** 2 * s2 * x[:, 4] / (Rs * x[:, 1]) ** 2
+            rdz[mem] = x[:, 5] / x[:, 1]
+        stacks[s] = dict(n=len(rows), R=float(Rs), B0=float(B0), alpha=float(al), B6=B6.tolist(), ds_rand6=ds_rand.tolist())
+        print(f"{s:14s} N {len(rows):5d}  R {Rs:.4f}  B(R6) {np.round(B6, 3).tolist()}  DS_rand {np.round(ds_rand, 2).tolist()}", flush=True)
+
+    nsrc_b = n6[ci][:, 0]
+    cov_ok = L["cov"][ci] >= COVER_MIN
+    meas = cov_ok[:, None] & (nsrc_b >= MIN_SRC) & np.isfinite(d) & np.isfinite(var)
+    d = np.where(meas, d, np.nan); var = np.where(meas, var, np.nan); rdz = np.where(meas, rdz, 0.0)
+    C = np.zeros((N, 6, 6)); C[:, np.arange(6), np.arange(6)] = np.where(meas, var, 1.0)
+    keep = meas.any(1)
+    np.savez(a.out, R=R6, d=d[keep], C=C[keep], rdz=rdz[keep], sums6=n6[ci][keep], n_src=L["n_src"][ci][keep], sigma_e2=s2,
+             ID=np.asarray(samp["ID"])[keep], z=z[keep], l=np.log10(ng[keep]), e=(ngu / ng / np.log(10))[keep], dm=dm[keep],
+             log10_snr=np.log10(snr[keep]), in_cosmo=incosmo[keep], stack=name[keep],
+             meta=json.dumps(dict(meas=os.path.abspath(a.meas), sample=os.path.abspath(a.sample), min_src=MIN_SRC, cover_min=COVER_MIN,
+                                  sigma_e2=s2, stacks=stacks, z_edges=zed.tolist(), ng_edges=STACK_NG_EDGES.tolist())))
+    print(f"real data: {keep.sum()} of {N} clusters kept ({(~cov_ok).sum()} below the coverage cut); bins measured {meas[keep].mean():.3f}; "
+          f"sigma_e^2 {s2:.4f}; IN_COSMO false for {(~incosmo[keep].astype(bool)).sum()} kept clusters -> {a.out}", flush=True)
+    print("DONE real_y6", flush=True)
+
+
+if __name__ == "__main__":
+    main()
