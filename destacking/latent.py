@@ -1,40 +1,51 @@
-"""Prototype likelihood engine for the paper 1.1 referee response (2026-12-08): the eSCALE conditional likelihood
-(latent mass with the halo mass function, latent per-cluster miscentring) with the paper 1.1 concentration model,
-written for N ~ 16,000 clusters.
+"""Joint likelihood of individual cluster lensing profiles with latent mass, concentration and centring (destacking
+paper 1.1, revision of December 2026).  Class Engine evaluates ln L for N ~ 16,000 clusters
+in about a minute per call on one core (fiducial configuration below).
 
-Per cluster c (redshift z_c, measured log10 richness l_c with error e_c [dex], magnitude gap dm_c, data vector d_c with
-covariance C_c on the measured bins):
+The model, per cluster c (redshift z_c, measured log10 richness l_c with error e_c [dex], magnitude gap dm_c, profile
+d_c on B radial bins with covariance C_c):
 
-  L_c(theta) = int dlogM  pi_c(logM) [ (1 - f_mis) N(d_c; mu_cen(M) + mu_2h(M), C_c)
-                                      + f_mis int dR_off Rayleigh(R_off; sigma_off) N(d_c; mu_off(M, R_off) + mu_2h(M), C_c) ]
+  L_c(theta) = int dm pi_c(m) int d eps P(eps) [ (1 - f_mis) N(d_c; mu_cen(m, eps) + mu_2h(m), C_ck)
+                                  + f_mis int dR_off Rayleigh(R_off; sigma_c) N(d_c; mu_off(m, eps, R_off) + mu_2h(m), C_ck) ]
 
-  pi_c(logM) propto dn/dlogM(M, z_c) N(l_c; a + b (logM - 14.3) + b_z log10[(1+z_c)/1.35], s_c),
-  s_c^2 = (sigma_lnlam / ln 10)^2 + e_c^2.
-  With rich_err="het" (2026-12-09) the Gaussian in l_c is replaced by int N(l; relation, sigma_lnlam/ln10) N(l_c; l, e(l)) dl,
-  e(l) = e_c 10^((l_c - l)/2): the error belongs to the TRUE richness (see het_tables).
+  m = log10(M200c / Msun);  pi_c(m) propto dn/dm(m, z_c) P(l_c | m, z_c) P(SNR >= 3 | m, l_c, z_c) P(y_c | m, l_c, z_c)
 
-The richness cut acts on the measured richness and cancels (destacking.selection, option A).  Concentration:
-log10 c = c0 + alpha_cm (logM - 14.3) + beta_cm log10[(1+z)/1.35] + gamma_cm dm (M200c, NFW).  Optional concentration
-scatter at fixed mass, sigma_lnc, marginalised to first order: C_c -> C_c + sigma_lnc^2 J J^T with J = d mu_cen / d ln c
-(Sherman-Morrison in the whitened space; the same J is used for the offset states).
+* Richness (forward relation): true log10 lambda ~ N(a + b (m - 14.3) + b_z log10[(1+z)/1.35], sig_lnlam / ln 10); the
+  measured richness scatters about the TRUE one with error e(l) = e_c 10^((l_c - l)/2), integrated over l (rich_err="het";
+  "fixed" keeps e_c at the measured richness).  A cut on the measured richness cancels (destacking.selection, option A).
+* Detection (snr_model): log10 SNR at fixed (l_c, z_c) is normal (catalogue fit, wazp_snr_model.json); a fraction rho_snr
+  of its scatter follows the cluster's mass deviation u; the probability of SNR >= 3 multiplies pi_c.
+* Gap-mass link (gap_y): the gap rank y_c (standard normal among clusters of similar richness and redshift) is
+  N(rho_dm u, 1 - rho_dm^2).
+* Concentration: log10 c = c0 + alpha_cm (m - 14.3) + beta_cm log10[(1+z)/1.35] + gamma_cm dm + eps, eps ~ N(0, sig_lnc/ln 10),
+  averaged exactly over Gauss-Hermite nodes in ln c (cscatter="ghN"; True = first-order rank-1 covariance term, False = none).
+* Centring: a fraction f_mis is miscentred, with a latent offset from a Rayleigh distribution of width
+  sigma_c = sigma_off (lambda_hat_c / 40)^s_off [Mpc]; the offset is integrated per cluster.
+* Profiles: NFW Delta Sigma (centred: analytic; offset: table F(ln x, ln y) of destacking.offsets, bilinear), plus the
+  linear two-halo term b(M, z) Delta Sigma_lin; averaged over each radial bin when binavg > 0.
+* Covariance: the caller's C_c (shape noise + large-scale structure); with intr, the engine adds per node the halo-shape
+  and correlated-halo terms (Gruen et al. 2015) with free amplitudes c_ell, c_corr:
+      C_ck = C_c + c_ell Crel(c_k, r_s,k) o mu_cen,k mu_cen,k^T + c_corr b_h(M_k, z_c) T(z_c),
+  with -1/2 ln|C_ck| inside the node sum.  With rdz, the model is multiplied by (1 + m_shear)(1 + r_cb dz_src).
+  Unmeasured bins (NaN in d or C) are left out of the cluster's likelihood.
 
-Full covariance (intr=..., 2026-12-10; the eSCALE step-D likelihood, imported into paper 1.1): the caller passes the fixed
-part C_c = N_c + L(z_c) (shape noise + large-scale structure), and the engine adds, per mass/concentration node,
-    C_ck = C_c + c_ell Crel(c_k, r_s,k) o mu_cen,k mu_cen,k^T + c_corr b_h(M_k, z_c) T(z_c)   [+ sig_lnc^2 J J^T, first order]
-(intrinsic_wazp.py: Gruen+15 halo-shape and correlated-halo terms; c_ell, c_corr free), with the Gaussian normalisation
--1/2 ln|C_ck| inside the node sum.  Optional nuisances (rdz=...): model x (1 + m_shear)(1 + r_cb dz_src).  Unmeasured bins
-are uncoupled with unit variance and zero residual.
+Parameters (dict p): a, b, b_z, sig_lnlam, c0, alpha_cm, beta_cm, gamma_cm, f_mis, sigma_off; optional s_off, sig_lnc,
+rho_snr, rho_dm, c_ell, c_corr, m_shear, dz_src (required when the corresponding option is on).
 
-The speed-ups under test (all switchable, to compare with a dense reference built from the same code):
-  mass quadrature    "grid": uniform log M grid (as eSCALE, 61 nodes 11.8-15.8);
-                     "gh": per-cluster Gauss-Hermite nodes on the Laplace approximation of pi_c (HMF slope and curvature
-                     included), weights pi_c / g normalised;
-  offset quadrature  "cells": eSCALE's 48 log-spaced offsets with exact Rayleigh cell probabilities;
-                     "quantile": O offsets at the Rayleigh quantiles (o + 1/2)/O, equal weights;
-                     "laguerre": Gauss-Laguerre in u = R_off^2 / (2 sigma_off^2), which is Exp(1)-distributed;
-  profiles           exact analytic centred NFW; offset profiles by a vectorised float32 bilinear interpolation of
-                     destacking.offsets' table F(ln x, ln y) (same table, same order as eSCALE's RegularGridInterpolator);
-  clusters processed in chunks to bound memory.
+Configuration of the paper 1.1 revision (paper_1_1/revision/fit_sim_y6.py, make_engine): mass_quad="gh", K=8,
+off_quad="split", O=2, cscatter="gh6", binavg=4, rich_err="het", snr_model=wazp_snr_model.json, gap_y=gap_rank(...),
+intr=intrinsic_wazp.npz, rdz from the measurement.  The quadrature choices and their accuracy are documented in the
+report 2026-12-09_likelihood_and_simulations (shift metric: parameter shifts < 0.1 sigma against a dense reference) and
+tested in tests/test_latent.py.
+
+Quadrature options:
+  mass_quad   "gh": K Gauss-Hermite nodes per cluster on the Laplace approximation of pi_c (weights pi_c / g normalised);
+              "grid": 61 uniform nodes 11.8-15.8 (dense reference).
+  off_quad    "split": the Rayleigh distribution integrated piecewise between the bin edges (where the profile has kinks
+              in R_off), O Gauss-Legendre nodes per segment, up to 6 sigma_c (fiducial);
+              "cells": 48 log-spaced offsets with exact cell probabilities; "quantile": O Rayleigh quantiles;
+              "laguerre": Gauss-Laguerre in R_off^2 / (2 sigma^2).
+Clusters are processed in chunks of `chunk` to bound memory (peak ~ chunk x K x (B+1) O x B x 4 bytes per array).
 """
 import json, os, sys
 from scipy.special import log_ndtr
@@ -125,6 +136,36 @@ class BilinearVec:
 
 
 class Engine:
+    """The joint likelihood of the module docstring for a fixed data set.
+
+    Arguments (per-cluster arrays of length N):
+      z           cluster redshifts.
+      loglam      measured log10 richness (log10 NGALS for WaZP).
+      loglam_err  its error e_c in dex (WaZP: NGALS_UNC / NGALS / ln 10).
+      dm          magnitude gap.
+      R           (B,) radial bin centres [Mpc], log-spaced (bin edges half a bin beyond the centres).
+      d           (N, B) measured Delta Sigma [Msun/pc^2]; NaN for unmeasured bins.
+      C           (N, B, B) fixed covariance (shape noise + large-scale structure); NaN rows/columns for unmeasured bins.
+    Options:
+      mass_quad, K       mass quadrature ("gh" with K nodes, or "grid"); see module docstring.  Fiducial "gh", 8.
+      off_quad, O        offset quadrature; fiducial "split", 2.
+      chunk              clusters per vectorised block (memory bound); 1000-2000.
+      cscatter           concentration scatter: False, True (first order) or "ghN" (exact, N nodes); fiducial "gh6".
+      snr_model          dict or path of the log10 SNR model (keys params, log10_lam_pivot, z_pivot, log10_snr_min);
+                         None: no detection stage (rho_snr then has no effect).
+      gap_y              (N,) gap rank as a standard normal (fit_sim_y6.gap_rank); None: no gap-mass link.
+      binavg             S > 0: average the model over each bin with S Gauss-Legendre nodes in ln R (area weights);
+                         0: model at the bin centres (paper 1.1).  Fiducial 4.
+      rich_err           "het" (error at the true richness, integrated) or "fixed".
+      intr               dict or path of the intrinsic-covariance tables (intrinsic_wazp.py: radii, lnc, lnrs, Crel,
+                         zgrid, T, bias_z, bias_logM, bias); None: covariance C only (c_ell, c_corr unused).
+      rdz                (N, B) response of each bin to a common source-redshift shift (from the measurement); None: no
+                         calibration nuisances.
+    Main methods: loglike(p) (total, including the Gaussian normalisation), loglike_per_cluster(p) (N values without the
+    constant), mass_nodes / offset_nodes / profiles (the quadrature and the model, used by stacks_y6.StackModel).
+    Construction tabulates the mass function, halo bias and two-halo profiles (about a minute for N = 16,000).
+    """
+
     def __init__(self, z, loglam, loglam_err, dm, R, d, C, mass_quad="gh", K=12, off_quad="quantile", O=12,
                  chunk=2000, cscatter=False, snr_model=None, gap_y=None, binavg=0, rich_err="fixed", intr=None, rdz=None):
         self.z = np.asarray(z, float); self.N = len(self.z); self.R = np.asarray(R, float); self.B = len(self.R)
@@ -338,6 +379,7 @@ class Engine:
         return mu, J
 
     def loglike_terms(self, p, sl):
+        """ln L_c (without the constant normalisation) for the clusters in slice sl, (n,)."""
         m, lw = self.mass_nodes(p, sl)
         dlc = None
         if self.cexact:
@@ -392,8 +434,10 @@ class Engine:
         return np.logaddexp.reduce(lw + A, axis=1)
 
     def loglike_per_cluster(self, p):
+        """ln L_c for every cluster, (N,), without the constant Gaussian normalisation (see loglike)."""
         return np.concatenate([self.loglike_terms(p, slice(i, min(i + self.chunk, self.N))) for i in range(0, self.N, self.chunk)])
 
     def loglike(self, p):
+        """Total ln L(p) including the Gaussian normalisation; -inf if not finite (e.g. a covariance not positive definite)."""
         tot = float(np.sum(self.loglike_per_cluster(p))) + self.lnorm
         return tot if np.isfinite(tot) else -np.inf

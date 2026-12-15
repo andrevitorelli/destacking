@@ -22,12 +22,16 @@ ENG = None; FREE = []; FIXED = {}
 
 
 def loglike(th):
+    """ln L of destacking.latent at the free parameters th (dict) plus the fixed ones; -1e300 if not finite (nautilus
+    needs a finite value)."""
     p = dict(th); p.update(FIXED)
     v = ENG.loglike(p)
     return v if np.isfinite(v) else -1e300
 
 
 def main():
+    """Command-line entry point: nested sampling of the same likelihood and priors as fit_sim_y6.py (flat priors on
+    BOUNDS, Gaussian priors on c_ell, c_corr, m_shear, dz_src), with a checkpoint file so a timed-out job resumes."""
     global ENG, FREE, FIXED
     from nautilus import Prior, Sampler
     ap = argparse.ArgumentParser(); ap.add_argument("sim"); ap.add_argument("out"); ap.add_argument("--ncpu", type=int, default=96)

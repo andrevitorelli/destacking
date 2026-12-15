@@ -44,6 +44,7 @@ include = ["destacking*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not slow'"   # the slow end-to-end tests take > 30 min: run them with `pytest -m slow`
 markers = [
     "slow: full end-to-end tests that run the nautilus sampler or a real multiprocess simulation pipeline (run with -m slow)",
 ]

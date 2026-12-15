@@ -42,6 +42,8 @@ def stack_model(s, P):
 
 
 def fit_stack(s):
+    """Step 1 for stack s: nautilus posterior of (log M, log c, f_mis, sigma_off) with the stack's Hartlap-corrected
+    covariance; returns (s, {parameter: [16, 50, 84 percentiles]})."""
     from nautilus import Prior, Sampler
     ok, Ci = INV[s]; d = ST["d"][s][ok]
     pr = Prior()
@@ -61,12 +63,15 @@ def fit_stack(s):
 
 
 def wls(y, e, cols):
+    """Weighted least squares of y (errors e) on an intercept plus the columns cols.  Returns (coefficients, their errors,
+    covariance, chi^2, degrees of freedom)."""
     X = np.column_stack([np.ones(len(y))] + cols); W = 1 / e ** 2
     cov = np.linalg.inv(X.T @ (X * W[:, None])); b = cov @ X.T @ (W * y)
     return b, np.sqrt(np.diag(cov)), cov, float(np.sum(W * (y - X @ b) ** 2)), len(y) - X.shape[1]
 
 
 def main():
+    """Command-line entry point: build the stacks, fit each (step 1), regress (step 2), write OUT_JSON."""
     global ENG, ST, INV, G
     ap = argparse.ArgumentParser(); ap.add_argument("sim"); ap.add_argument("out"); ap.add_argument("--ncpu", type=int, default=12)
     ap.add_argument("--nboot", type=int, default=SY.NBOOT)

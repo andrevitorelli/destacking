@@ -95,6 +95,8 @@ DENSITY = 7.9     # synthetic sources per arcmin^2: median over interior NSIDE-6
 
 
 def real_sample():
+    """The real WaZP sample of paper 1.1 (NGALS > 25, ZPHOT < 0.7, finite Delta m > 0): RA, DEC, ZPHOT, NGALS, DELTA_M_I, ID.
+    Its size sets N of a realisation; its gaps give the gap distribution at fixed richness and redshift."""
     from astropy.io import fits
     d = fits.open(CAT)[1].data
     k = (d["NGALS"] > LAM_MIN) & (d["ZPHOT"] < 0.7) & (d["DELTA_M_I"] > 0) & np.isfinite(d["DELTA_M_I"])
@@ -102,6 +104,8 @@ def real_sample():
 
 
 def hmf_table(z):
+    """ln dn/dlogM on a (z, MGRID) table covering the redshifts z (Tinker+08 via destacking.selection.Population, the
+    likelihood's mass function).  Returns (zt, table)."""
     from destacking import lx
     lx.set_cosmology()
     from destacking.selection import Population
@@ -180,6 +184,8 @@ class FixedStream:
 
 
 def population(out, seed, truth, shapes="bon15hydro", eps=0.0, u_model="het", paired_rng=False, z_model="sim"):
+    """Stage 1: draw one realisation of the cluster population (module docstring, 'Population') with the parameters TRUTH
+    updated by `truth`, and write OUT/pop_{seed}.npz (true and observed properties per cluster, shapes, offsets, truth)."""
     sys.path.insert(0, HERE)
     from destacking import latent as E
     p = dict(TRUTH, **truth); rng = np.random.default_rng([20261209, seed])
@@ -357,6 +363,9 @@ def synth_field(rng, zl):
 
 
 def lens_one(k):
+    """Shear and measure cluster k of the population held in the global G: draw its source field, apply the triaxial
+    NFW + two-halo shear about the true centre, measure about the catalogue centre.  Returns (k, dict of the 6- and 16-bin
+    sums in measure_y6's row convention, number of sources), or (k, None) if the cluster is dropped."""
     import measure_y6 as M
     import xlensing.sims as xs_
     P = G["pop"]; rng = np.random.default_rng([20261209, G["seed"], 7, int(k)])
@@ -424,6 +433,9 @@ def lens_one(k):
 
 def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefree=False, lss_json=None, intr=None,
             c_corr=1.4, cov_noise=True, sources="synthetic", density=DENSITY):
+    """Stage 2: lens every cluster of OUT/pop_{seed}.npz (lens_one in a process pool), add the large-scale-structure and
+    correlated-halo noise, and write OUT/sim_{seed}.npz in the engine's input format (z, l, e, dm, R, d, C, rdz, sums6,
+    truth, ...)."""
     import multiprocessing as mp
     import h5py
     sys.path.insert(0, os.path.join(HERE, "y6"))

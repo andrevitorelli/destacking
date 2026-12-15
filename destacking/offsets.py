@@ -55,6 +55,8 @@ def _build(lx_=np.linspace(np.log(0.01), np.log(300.0), 170), ly=np.linspace(np.
 
 
 def table():
+    """The offset-profile table (ln x grid, ln y grid, F(x, y) in units of rho_s r_s), loaded from CACHE or built and cached
+    on first use (a few minutes)."""
     if os.path.exists(CACHE):
         d = np.load(CACHE); return d["lx"], d["ly"], d["F"]
     lx_, ly, F = _build()

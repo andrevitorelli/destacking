@@ -65,6 +65,7 @@ def restore_default_cosmology():
 
 
 def efunc(z):
+    """E(z) = H(z)/H0 of the xlensing cosmology (set by set_cosmology)."""
     import xlensing.cosmo as xc
     return np.asarray(xc.cosmology.efunc(np.asarray(z, float)), float)
 

@@ -10,6 +10,8 @@ PAR = ["gamma_cm", "c0", "alpha_cm", "beta_cm", "f_mis", "sigma_off", "a", "b", 
 
 
 def load(scan, stk):
+    """Offsets from the truth (triaxiality-corrected a and c0) and reported errors of every parameter in PAR, per method
+    (joint, forward, twostep) and realisation.  Returns (offsets, errors), dicts of dicts of arrays."""
     out = {m: {p: [] for p in PAR + ["g", "seed"]} for m in ("joint", "forward", "twostep")}
     errs = {m: {p: [] for p in PAR} for m in out}
     for g in range(7):
@@ -28,6 +30,8 @@ def load(scan, stk):
 
 
 def main():
+    """Command-line entry point: summary statistics per method and parameter, gamma_cm by input value, paired differences;
+    writes OUT_JSON and, if given, the figure OUT_FIG.{pdf,png}."""
     scan, stk, oj = sys.argv[1:4]; fig = sys.argv[4] if len(sys.argv) > 4 else None
     D, E = load(scan, stk); res = {}
     for m in D:

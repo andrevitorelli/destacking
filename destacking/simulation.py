@@ -99,6 +99,8 @@ def _pivot_from_delta_m(delta_m, c_pivot_0, delta_m_ref, gamma):
 # ---------------------------------------------------------------------------
 
 def simcluster(gal_density, total_radius, z_range, cluster, shape_noise, seed=31415):
+    """Paper 1.1 (submitted) toy field: a random source catalogue of density gal_density over a field of width
+    total_radius [Mpc at the cluster] around one cluster, sheared by its NFW profile (xlensing); returns an astropy Table (ra, dec, z, e1, e2, R, w)."""
     import xlensing
     cat = xlensing.sims.make_simple_random_cat(
         density=gal_density,
@@ -554,6 +556,8 @@ def build_truth_catalog(gamma_true, g_idx, cfg):
     # cut.  The McClintock+18 Lambda-inversion is run inside make_test_data;
     # we reuse it here purely as a selection filter and discard the noisy
     # dSigma vectors that step also produces.
+    """Paper 1.1 (submitted) truth catalogue for scan point g_idx with gamma_cm = gamma_true: oversample masses in
+    cfg.logm_range and keep clusters passing Lambda > cfg.lambda_min and dm > 0 until cfg.n_clusters pass."""
     from astropy.table import vstack as _vstack
 
     from destacking.model import _MC_M_PIVOT_LOG, _MC_Z_REF
@@ -644,6 +648,7 @@ def mass_richness_truth(M_halo, Lambda, z, lambda_piv=40.0, z_piv=0.35):
 
 
 def compute_triaxial_shapes(truth, g_idx):
+    """Paper 1.1 (submitted) triaxial shapes: b/a ~ U(0.5, 1), c/a ~ U(0.3, b/a), isotropic lines of sight, seeded by g_idx."""
     rng_tri = np.random.default_rng(_seed(g_idx, 10))
     return sample_triaxial_shapes(
         truth["z"], truth["M_halo"],
@@ -652,6 +657,8 @@ def compute_triaxial_shapes(truth, g_idx):
 
 
 def compute_miscentering(g_idx, cfg):
+    """Paper 1.1 (submitted) miscentring draw for scan point g_idx: (miscentred flag, offset [Mpc], angle) per cluster;
+    all centred if cfg.miscentering is False."""
     if not cfg.miscentering:
         # All clusters perfectly centred — used for the no-miscentering
         # sensitivity test selected via miscentering: false in YAML.
@@ -926,6 +933,8 @@ def _process_cluster(i):
 
 
 def simulate_lensing(truth, shapes, mis, g_idx, cfg):
+    """Paper 1.1 (submitted) lensing stage: shear and measure every cluster of the truth catalogue in its own source
+    field (process pool over _process_cluster); returns (data vectors, covariance matrices, background-source counts)."""
     global _CFG, _TRUTH, _SHAPES, _OFF_MAG_MPC, _PHI_MIS, _DA_FAST, _G_IDX_SIM
 
     z_tab    = np.linspace(0.0, 3.0, 5000)

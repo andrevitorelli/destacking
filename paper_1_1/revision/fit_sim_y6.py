@@ -51,6 +51,9 @@ ENG = None; FIXED = {}; FREE = []; SC = None; X0 = None
 
 
 def gap_rank(z, l, dm, k=400):
+    """Magnitude gap as a standard-normal rank among the k clusters nearest in (standardised log10 richness, redshift):
+    y = Phi^-1(F), F the fraction of neighbours with a smaller gap (ties count half), clipped to [0.5/k, 1 - 0.5/k].
+    The likelihood's gap-mass link (rho_dm) uses y; on real data and simulations alike it is computed from the sample itself."""
     from sklearn.neighbors import NearestNeighbors
     X = np.c_[(l - l.mean()) / l.std(), (z - z.mean()) / z.std()]
     idx = NearestNeighbors(n_neighbors=k).fit(X).kneighbors(X, return_distance=False)
@@ -59,6 +62,7 @@ def gap_rank(z, l, dm, k=400):
 
 
 def theta(x):
+    """Parameter dict from the scaled free vector x (x * WIDTH + start point) plus the fixed parameters."""
     th = dict(zip(FREE, x * SC + X0)); th.update(FIXED); return th
 
 
@@ -83,6 +87,8 @@ def ln_gauss_prior(th):
 
 
 def nll(x):
+    """Negative log posterior at the scaled vector x: -ln L (destacking.latent) - ln(Gaussian priors of c_ell, c_corr, m_shear,
+    dz_src).  The flat priors enter through the optimiser bounds."""
     th = theta(np.asarray(x))
     return -float(ENG.loglike(th)) - ln_gauss_prior(th)
 
@@ -112,6 +118,8 @@ def make_engine(x, cov="full", lss_path=None, intr_path=None, **kw):
 
 
 def main():
+    """Command-line entry point (see the module docstring for the options); writes OUT_JSON with best, err, cov_scaled,
+    convergence checks, Laplace evidence and the Savage-Dickey Bayes factor for gamma_cm = 0."""
     global ENG, FIXED, FREE, SC, X0
     ap = argparse.ArgumentParser(); ap.add_argument("sim"); ap.add_argument("out"); ap.add_argument("--ncpu", type=int, default=37)
     ap.add_argument("--fix", default=""); ap.add_argument("--start", default="truth", choices=["truth", "generic"])

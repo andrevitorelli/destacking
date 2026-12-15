@@ -142,14 +142,17 @@ class ObservableModel:
         self.corr = corr
 
     def mean(self, logM, z, theta):
+        """(..., n_obs) mean log10 of each observable at log10 M and z."""
         return np.stack([r.mean(logM, z, theta) for r in self.relations], axis=-1)
 
     def cov_int(self, theta):
+        """(n_obs, n_obs) covariance of the intrinsic log-normal scatter [dex^2]."""
         s = np.array([r.scatter(theta) for r in self.relations], float)
         R = np.eye(len(s)) if self.corr is None else np.asarray(self.corr(theta), float)
         return R * np.outer(s, s)
 
     def sample(self, logM, z, theta, rng=None):
+        """Draw log10 observables (len(logM), n_obs) at log10 M and z with the intrinsic scatter."""
         rng = np.random.default_rng(rng)
         mu = self.mean(logM, z, theta)
         C = self.cov_int(theta)
@@ -167,6 +170,7 @@ class Stage:
 
 
 def hard_cut(name, var, lo=-np.inf, hi=np.inf):
+    """A selection Stage that keeps lo < data[var] < hi (probability 1 or 0)."""
     return Stage(name, (var,), lambda d: ((d[var] > lo) & (d[var] < hi)).astype(float))
 
 
@@ -184,15 +188,18 @@ def signal_to_noise_cut(name, var, err_var, snr_min):
 
 @dataclass
 class Selection:
+    """An ordered list of selection Stages; the probability of passing is the product of the stage probabilities."""
     stages: list = field(default_factory=list)
 
     def prob(self, data):
+        """Probability of passing every stage for the data dict (product over stages)."""
         p = 1.0
         for s in self.stages:
             p = p * s.prob(data)
         return p
 
     def variables(self):
+        """Sorted names of every variable the stages read."""
         return sorted({v for s in self.stages for v in s.depends_on})
 
 
@@ -241,6 +248,7 @@ class MassPrior:
         self.gh_w = self.gh_w / self.gh_w.sum()
 
     def report(self):
+        """Text table of how each selection stage is treated (conditioned on and cancels, or kept as P(I|M))."""
         lines = ["selection stage -> treatment"]
         for s in self.cancel:
             lines.append(f"  {s.name:32s} depends on {s.depends_on}: conditioned on -> cancels (option A)")
@@ -332,6 +340,7 @@ class MassPrior:
         return out
 
     def weights(self, data, theta, lat_err=None):
+        """Normalised mass weights per cluster on the mass grid (exp of log_weights, rows sum to 1)."""
         lw = self.log_weights(data, theta, lat_err)
         lw = lw - lw.max(axis=1, keepdims=True)
         w = np.exp(lw)

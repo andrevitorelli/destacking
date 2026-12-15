@@ -41,6 +41,7 @@ H_JAC = 0.1                                                 # Jacobian step, in 
 
 
 def theta(x):
+    """Parameter dict from the scaled free vector x (x * WIDTH + start point) plus the fixed parameters."""
     th = dict(zip(FREE, x * SC + X0)); th.update(FIXED); return th
 
 
@@ -54,6 +55,8 @@ def residuals(x):
 
 
 def main():
+    """Command-line entry point (module docstring); writes OUT_JSON with best, err (Fisher), cov_scaled, the constrained-free
+    Newton step and the parameters near a bound."""
     global SM, WH, ST, FIXED, FREE, SC, X0
     ap = argparse.ArgumentParser(); ap.add_argument("sim"); ap.add_argument("out"); ap.add_argument("--ncpu", type=int, default=12)
     ap.add_argument("--fix", default=""); ap.add_argument("--start", default=None, choices=["truth", "generic"])

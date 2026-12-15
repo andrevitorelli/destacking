@@ -13,6 +13,7 @@ assert np.allclose(np.sqrt(np.diag(Cml)), [b['err'][k] for k in free], rtol=1e-3
 Y = np.random.default_rng(1).multivariate_normal([b['best'][k] for k in free], Cml, 200000)
 lab = [k.replace('_', r'\_') for k in free]
 def wq(x, q):
+    """Weighted quantile q of the samples x with the posterior weights w (module global)."""
     o = np.argsort(x); c = np.cumsum(w[o]); return np.interp(q, c, x[o])
 rng = []
 for i, k in enumerate(free):                          # weighted nautilus 0.1-99.9% joined with ML +-3.5 sigma, inside the prior

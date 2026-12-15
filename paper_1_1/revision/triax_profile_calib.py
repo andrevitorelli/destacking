@@ -35,6 +35,7 @@ import sim_y6 as S  # noqa: E402  (draw_shapes, nu_table: the simulation's own s
 
 
 def bins(log_in, log_out, n):
+    """n+1 log-spaced bin edges with the n centres between 10^log_in and 10^log_out (edges half a bin beyond the centres)."""
     r = np.logspace(log_in, log_out, n); d = np.diff(np.log10(r))[0]
     return np.logspace(np.log10(r[0]) - d / 2, np.log10(r[-1]) + d / 2, n + 1)
 
@@ -73,6 +74,8 @@ def sph_ds(lm200, lc200, z, R, W):
 
 
 def one_point(args):
+    """For one (log M200c, z): stacked profile of ndraw triaxial haloes (Bonamigo+15 + hydro shapes, isotropic orientations)
+    against the spherical NFW, and the spherical fit to it; returns the ratio and the fitted mass and concentration offsets."""
     lm, z, ndraw, seed = args
     xt._interpolators()
     from colossus.cosmology import cosmology as ccos
@@ -107,6 +110,7 @@ def one_point(args):
 
 
 def main():
+    """Command-line entry point: run one_point on the (log M, z) grid and write the calibration (Delta a, Delta c0 source)."""
     ap = argparse.ArgumentParser(); ap.add_argument("out"); ap.add_argument("--ndraw", type=int, default=20000); ap.add_argument("--ncpu", type=int, default=15)
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True); t0 = time.time()
     G["nu"] = S.nu_table(); xt._interpolators()

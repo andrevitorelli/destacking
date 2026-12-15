@@ -1,6 +1,7 @@
 # destacking — User Manual
 
-> **Reproducing paper 1.1:** see [`paper_1_1/README.md`](../paper_1_1/README.md).
+> **Reproducing paper 1.1:** see [`paper_1_1/README.md`](../paper_1_1/README.md). **The revision** (DES Y6, the
+> latent-variable joint likelihood): §10 below and the runbook [`paper_1_1/revision/README.md`](../paper_1_1/revision/README.md).
 >
 > **Data location:** every script reads and writes under `$DESTACKING_DATA` (default `~/destacking_data`);
 > config paths may use `~` and `$DESTACKING_DATA`.
@@ -512,3 +513,115 @@ needed.
 - Resumability/checkpointing is real and documented at every stage
   (simulation, measurement, per-bootstrap fit).
 - 224 fast unit tests currently pass.
+
+## 10. The latent-variable joint likelihood (paper 1.1 revision)
+
+The revision of paper 1.1 replaces the per-bootstrap forward models of §§3–6 with one likelihood in which each cluster
+has its own latent mass, concentration and centring. It lives in `destacking/latent.py` (class `Engine`); the scripts
+that build its inputs, simulate data and fit it are in `paper_1_1/revision/`, whose `README.md` is the runbook. This
+chapter gives the equations, where each piece is in the code, and how to check the numerical choices.
+
+### 10.1 Data per cluster
+
+Cluster $c$ has a redshift $z_c$, a measured log richness $\hat l_c = \log_{10}\hat\lambda_c$ with error $e_c$ [dex], a
+magnitude gap $\Delta m_c$, and a profile $d_c$ of $\Delta\Sigma$ in $B$ radial bins with covariance $C_c$. Unmeasured
+bins are NaN in $d_c$ and are dropped from that cluster's Gaussian. On real data these come from `real_y6.py`; in
+simulations from `sim_y6.py lensing`; both write the same `.npz` keys (`z, l, e, dm, R, d, C, rdz`).
+
+### 10.2 The likelihood
+
+With $m = \log_{10}(M_{200c}/M_\odot)$,
+
+$$
+\mathcal L_c(\theta) = \int \mathrm dm\, \pi_c(m) \int \mathrm d\epsilon\, P(\epsilon)
+\Big[(1-f_{\rm mis})\, \mathcal N\big(d_c;\, \mu_{\rm cen}(m,\epsilon) + \mu_{\rm 2h}(m),\, C_{ck}\big)
++ f_{\rm mis} \int \mathrm dR_{\rm off}\, \mathrm{Ray}(R_{\rm off}; \sigma_c)\,
+\mathcal N\big(d_c;\, \mu_{\rm off}(m,\epsilon,R_{\rm off}) + \mu_{\rm 2h}(m),\, C_{ck}\big)\Big],
+$$
+
+and $\ln\mathcal L = \sum_c \ln\mathcal L_c$. The mass distribution of each cluster is
+
+$$
+\pi_c(m) \propto \frac{\mathrm dn}{\mathrm dm}(m, z_c)\; P(\hat l_c \mid m, z_c)\; P({\rm SNR} \ge 3 \mid m, \hat l_c, z_c)\; P(y_c \mid m, \hat l_c, z_c),
+$$
+
+normalised per cluster, so the selection on measured richness cancels (`destacking.selection`, option A). The pieces:
+
+| Piece | Model | Parameters | Code |
+|---|---|---|---|
+| Mass function | Tinker et al. (2008), 200c | — | `Engine.__init__` (tabulated) |
+| Richness | true $l \sim \mathcal N(a + b(m-14.3) + b_z \log_{10}[(1+z)/1.35],\ \sigma_{\ln\lambda}/\ln 10)$; measured $\hat l$ scatters about the true $l$ with $e(l) = e_c\,10^{(\hat l_c - l)/2}$, integrated over $l$ | `a, b, b_z, sig_lnlam` | `het_tables`, `log_rich_het` |
+| Detection | $\log_{10}$SNR at fixed $(\hat l, z)$ normal (catalogue fit, `wazp_snr_model.json`); a fraction $\rho_{\rm snr}$ of its scatter follows the mass deviation $u$ | `rho_snr` | `snr_model=` |
+| Magnitude gap | gap rank $y_c$ (standard normal among clusters of similar richness and redshift) $\sim \mathcal N(\rho_{\Delta m} u,\ 1-\rho_{\Delta m}^2)$ | `rho_dm` | `gap_y=`, `fit_sim_y6.gap_rank` |
+| Concentration | $\log_{10} c = c_0 + \alpha_{cm}(m-14.3) + \beta_{cm}\log_{10}[(1+z)/1.35] + \gamma_{cm}\Delta m + \epsilon$, $\epsilon \sim \mathcal N(0, \sigma_{\ln c}/\ln 10)$ | `c0, alpha_cm, beta_cm, gamma_cm, sig_lnc` | `cscatter=` |
+| Centring | fraction $f_{\rm mis}$ offset with a Rayleigh $R_{\rm off}$ of scale $\sigma_c = \sigma_{\rm off}(\hat\lambda_c/40)^{s_{\rm off}}$ Mpc | `f_mis, sigma_off, s_off` | `offset_nodes` |
+| Profiles | NFW $\Delta\Sigma$ (centred analytic; offset from the table $F(\ln x, \ln y)$ of `destacking.offsets`) plus the linear two-halo term $b(M,z)\,\Delta\Sigma_{\rm lin}$, averaged over each radial bin | — | `profiles`, `nfw_centred`, `offsets.table` |
+| Covariance | $C_{ck} = C_c + c_\ell\, C_{\rm rel}(c_k, r_{s,k}) \circ \mu_{{\rm cen},k}\mu_{{\rm cen},k}^T + c_{\rm corr}\, b_h(M_k, z_c)\, T(z_c)$ (halo shape and correlated haloes, Gruen et al. 2015); $C_c$ = shape noise + large-scale structure $L(z_c)$ (`destacking.lss`) | `c_ell, c_corr` | `intr=` |
+| Calibration | model multiplied by $(1+m_{\rm shear})(1 + r_{cb}\,\delta z_{\rm src})$, with $r_{cb}$ each cluster's response to a common source-redshift shift | `m_shear, dz_src` | `rdz=` |
+
+Because $C_{ck}$ depends on the mass node, the term $-\tfrac12\ln|C_{ck}|$ stays inside the sum over nodes.
+
+### 10.3 Numerical integration
+
+Each integral is a weighted sum over nodes. The paper configuration is the one built by
+`paper_1_1/revision/fit_sim_y6.py: make_engine`:
+
+| Integral | Option | Paper value | What it does |
+|---|---|---|---|
+| mass $m$ | `mass_quad="gh"`, `K=8` | 8 Gauss–Hermite nodes per cluster on the Laplace approximation of $\pi_c$, weights $\pi_c/g$ normalised | dense reference: `mass_quad="grid"` (61 nodes, 11.8–15.8) |
+| concentration scatter $\epsilon$ | `cscatter="gh6"` | 6 Gauss–Hermite nodes in $\ln c$ (exact average) | `True`: first-order covariance term; `False`: none |
+| offset $R_{\rm off}$ | `off_quad="split"`, `O=2` | Rayleigh integrated piecewise between the bin edges (where the profile has kinks in $R_{\rm off}$), 2 Gauss–Legendre nodes per segment, up to $6\sigma_c$ | references: `"cells"` (48 offsets, exact cell probabilities), more nodes per segment |
+| radial bin average | `binavg=4` | 4 sub-radii per bin, area-weighted | `0`: profile at the bin centre |
+| richness error | `rich_err="het"` | error at the true richness, integrated on a 161-point grid | `"fixed"`: error at the measured richness |
+
+`chunk` (default 1000 clusters) bounds the memory; it does not change the result. One evaluation for about 16,000
+clusters takes about a minute on one core; the fitting scripts spread the gradient or the sampler over cores.
+
+### 10.4 How to check the numerical choices
+
+The accuracy of a quadrature is measured as the shift it causes in the best-fitting parameters, in units of the
+full-sample posterior width:
+
+- `paper_1_1/revision/shift_metric.py`: for each candidate quadrature, $\delta\theta = F^{-1}\nabla(\ln\mathcal L_q - \ln\mathcal L_{\rm ref})$
+  on a 3,000-cluster subset, scaled to the full sample. The paper configuration shifts every parameter by less than
+  0.1σ against the dense reference. Run it again after changing the radial bins, the redshift range or the source
+  density.
+- `quad_check_y6.py`, `binavg_test.py`, `cscatter_test.py`, `bench_latent_engine.py`: the same comparison for single
+  options, and the time per call.
+- `tests/test_latent.py`: exact limits (the full covariance reduces to the fixed whitening, a zero redshift response is
+  neutral, the engine equals a direct Gaussian-mixture evaluation, the richness error model tends to the fixed one for
+  small errors, the covariance tables are positive definite). `pytest -m slow tests/test_latent.py` fits mocks drawn
+  from the likelihood's own generative model and checks the bias in units of the full-sample error.
+- `tests/test_revision.py`: the estimator, boost fit, stacks, offset and Rayleigh tables against direct integration,
+  and the forward-modelled stacked model against the engine's own nodes.
+
+### 10.5 Using the engine directly
+
+```python
+import numpy as np
+from destacking import latent as E
+
+x = np.load("sim_1.npz")                       # or the real-data input of real_y6.py
+eng = E.Engine(x["z"], x["l"], x["e"], x["dm"], x["R"], x["d"], x["C"],
+               mass_quad="gh", K=8, off_quad="split", O=2, cscatter="gh6", binavg=4, rich_err="het")
+p = dict(a=1.54, b=0.8, b_z=0.0, sig_lnlam=0.3, c0=0.6, alpha_cm=-0.1, beta_cm=-0.3, gamma_cm=0.0,
+         sig_lnc=0.35, f_mis=0.35, sigma_off=0.39, s_off=0.4)
+print(eng.loglike(p))                          # total ln L
+lc = eng.loglike_per_cluster(p)                # (N,) per-cluster ln L_c
+```
+
+This is the shape-noise-only likelihood. The full one (as in the paper) adds the large-scale-structure covariance to
+`C`, the intrinsic tables (`intr=`), the redshift responses (`rdz=`), the S/N model and the gap ranks, with the six
+extra parameters `rho_snr, rho_dm, c_ell, c_corr, m_shear, dz_src`; `make_engine` in `fit_sim_y6.py` does all of this.
+
+### 10.6 Fits
+
+| Script | Method | Output |
+|---|---|---|
+| `fit_sim_y6.py SIM OUT.json` | maximum likelihood (L-BFGS-B, parallel finite-difference gradients) + Hessian errors; checks that the last Newton step is small; Laplace evidence and the Savage–Dickey Bayes factor for $\gamma_{cm}=0$ | `best, err, cov_scaled`, checks |
+| `nautilus_sim_y6.py SIM OUTP` | nested sampling (nautilus, 1000 live points, 3000 effective samples), resumable | `OUTP.npz` (weighted samples), `OUTP.json` |
+
+Priors: flat within `BOUNDS` (`fit_sim_y6.py`) for the 14 population parameters; Gaussian for $c_\ell$ (3.7 ± 1.5),
+$c_{\rm corr}$ (5.0 ± 2.0), $\delta z_{\rm src}$ (0 ± 0.02) and $m_{\rm shear}$ (Y6 metadetection calibration
+$(3.4 \pm 6.1)\times10^{-3}$ on real data, centred on 0 for simulations). Paper results come from nautilus; the
+simulation scan uses maximum likelihood, validated against nautilus on one realisation.
