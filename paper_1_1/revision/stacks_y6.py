@@ -59,7 +59,7 @@ def build_stacks(x, nboot=NBOOT, seed=0, min_n=MIN_N):
     """Stacked profiles, bootstrap covariances and member weights of a sim_y6/real npz (dict-like)."""
     z, l, dm, d = (np.asarray(x[k], float) for k in ("z", "l", "dm", "d"))
     ng = 10 ** l
-    K = np.where(np.isfinite(d), np.asarray(x["sums6"], float)[:, 1, :], 0.0); Kd = K * np.where(np.isfinite(d), d, 0.0)
+    K = np.where(np.isfinite(d), np.asarray(x[f"sums{len(x['R'])}"], float)[:, 1, :], 0.0); Kd = K * np.where(np.isfinite(d), d, 0.0)
     lab, names, zed = stack_labels(z, ng, dm, min_n)
     S, B = len(names), d.shape[1]; rng = np.random.default_rng(seed)
     ds = np.full((S, B), np.nan); Cs = np.full((S, B, B), np.nan); n = np.zeros(S, int)

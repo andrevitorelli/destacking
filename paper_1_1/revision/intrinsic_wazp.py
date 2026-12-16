@@ -12,7 +12,7 @@ in a form that does not fix the concentration:
                           C_corr = c_corr * b_h(M, z) * T(z)   (b_h: Tinker+10, the engine's bias table).
   The concentration-scatter term C_conc of eSCALE is NOT built: destacking.latent marginalises the concentration scatter
   (sig_lnc, free) node by node.
-usage: python intrinsic_wazp.py OUT.npz [--zmin 0.04 --zmax 0.72 --nz 18]
+usage: python intrinsic_wazp.py OUT.npz [--zmin 0.04 --zmax 0.72 --nz 18] [--grid 6|8]
 """
 import argparse
 import os
@@ -24,6 +24,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", ".."))
 R6 = np.logspace(-0.6, 0.6, 6)
+GRIDS = {6: R6, 8: np.logspace(-0.8, 0.6, 8)}     # fit-bin centres: DES-like / real (6), LSST-like (8)
 
 
 def g_nfw(x):
@@ -124,17 +125,18 @@ def bias_table(zgrid):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("out")
     ap.add_argument("--zmin", type=float, default=0.04); ap.add_argument("--zmax", type=float, default=0.72); ap.add_argument("--nz", type=int, default=18)
-    a = ap.parse_args(); t0 = time.time()
+    ap.add_argument("--grid", type=int, default=6, choices=[6, 8], help="fit grid: 6 bins (DES-like, real) or 8 (LSST-like)")
+    a = ap.parse_args(); t0 = time.time(); RG = GRIDS[a.grid]; nb = len(RG)
     cgrid = np.geomspace(1.0, 30.0, 40); rsgrid = np.geomspace(0.01, 3.0, 80)
-    Crel, mrel = crel_table(cgrid, rsgrid, R6)
-    ev = np.linalg.eigvalsh(Crel.reshape(-1, 6, 6))
+    Crel, mrel = crel_table(cgrid, rsgrid, RG)
+    ev = np.linalg.eigvalsh(Crel.reshape(-1, nb, nb))
     print(f"Crel: {Crel.shape}, smallest eigenvalue/largest {ev[:, 0].min() / ev[:, -1].max():.1e}; mean ratio range "
           f"{mrel.min():.3f}-{mrel.max():.3f}; rms relative scatter per bin at c = 4, r_s = 0.3 Mpc: "
           f"{np.round(np.sqrt(np.diag(Crel[np.searchsorted(cgrid, 4.0), np.searchsorted(rsgrid, 0.3)])), 3)} ({time.time() - t0:.0f} s)", flush=True)
     zgrid = np.linspace(a.zmin, a.zmax, a.nz)
-    T = t_corr(zgrid, R6, t0)
+    T = t_corr(zgrid, RG, t0)
     bz, blm, bh = bias_table(zgrid)
-    np.savez(a.out, lnc=np.log(cgrid), lnrs=np.log(rsgrid), Crel=Crel, mean_rel=mrel, zgrid=zgrid, T=T, radii=R6,
+    np.savez(a.out, lnc=np.log(cgrid), lnrs=np.log(rsgrid), Crel=Crel, mean_rel=mrel, zgrid=zgrid, T=T, radii=RG,
              bias_z=bz, bias_logM=blm, bias=bh,
              note="Crel(c200c, r_s [Mpc]) relative shape covariance; T(z) correlated-halo template [Msun/pc^2]^2; see docstring")
     print(f"wrote {a.out} ({time.time() - t0:.0f} s)")

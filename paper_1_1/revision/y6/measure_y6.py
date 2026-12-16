@@ -64,6 +64,7 @@ def bins(log_in, log_out, n):
 
 
 E6, E16 = bins(-0.6, 0.6, 6), bins(-0.8, 0.6, 16)
+E8 = bins(-0.8, 0.6, 8)            # LSST-like fit grid (8 bins, centres 0.16-3.98 Mpc; paper 1.1 LSST-like configuration)
 ZG = np.linspace(0, 5, 5001)
 _e = 1 / np.sqrt(OM * (1 + ZG) ** 3 + 1 - OM)
 DCG = np.r_[0, np.cumsum(0.5 * (_e[1:] + _e[:-1]) * np.diff(ZG))] * CLIGHT / H0

@@ -15,8 +15,12 @@ the likelihood; the other parameters have flat priors (BOUNDS).  --cov shape: th
 
 Optimiser: L-BFGS-B on parameters scaled by WIDTH, central finite-difference gradients evaluated in parallel (one worker
 per stencil point); then the Hessian by central differences at the optimum, also in parallel; errors = sqrt(diag H^-1).
+Also fits the real data (input without a truth: generic start, real-data m prior).  Variants for the systematic budget
+and extensions: --dz-prior SD (dz_src prior width), --hmf MODEL (colossus mass function), --drop-bins I,J (radial bins
+left out), --cmodel diemer (Diemer & Joyce 2019 c-M relation with a_0, b_0, c_alpha free instead of the power law).
 usage: python fit_sim_y6.py SIM_NPZ OUT_JSON [--ncpu 37] [--fix k=v,...] [--start truth|generic] [--cov full|shape]
-       [--lss JSON] [--intr NPZ]
+       [--lss JSON] [--intr NPZ] [--start-from JSON] [--fit-budget S] [--dz-prior SD] [--hmf MODEL] [--drop-bins I,J]
+       [--cmodel power|diemer]
 """
 import argparse, json, os, sys, time
 import multiprocessing as mp
@@ -46,8 +50,22 @@ M_SHEAR_PRIOR = dict(real=(0.0034, 0.0061), sim=(0.0, 0.0061))
 PRIORS = dict(c_ell=(3.7, 1.5), c_corr=(5.0, 2.0), m_shear=M_SHEAR_PRIOR["sim"], dz_src=(0.0, 0.02))
 GENERIC = dict(a=1.5, b=1.0, b_z=0.0, sig_lnlam=0.3, rho_snr=0.3, rho_dm=0.0, c0=0.6, alpha_cm=0.0, beta_cm=0.0,
                gamma_cm=0.0, sig_lnc=0.3, f_mis=0.3, sigma_off=0.3, s_off=0.0, c_ell=3.7, c_corr=5.0, m_shear=0.0034, dz_src=0.0)
+# Diemer & Joyce (2019) concentration (--cmodel diemer): a_0, b_0, c_alpha free (flat priors), started at the median values
+WIDTH.update(dj_a0=0.1, dj_b0=0.3, dj_calpha=0.05)
+BOUNDS.update(dj_a0=(0.5, 10.0), dj_b0=(0.2, 50.0), dj_calpha=(-2.0, 2.0))
+GENERIC.update(dj_a0=2.45, dj_b0=3.20, dj_calpha=0.21)
 QUAD = ("gh", 8, "split", 2)
 ENG = None; FIXED = {}; FREE = []; SC = None; X0 = None
+
+
+class NpzDict(dict):
+    """npz contents as a mutable dict with the .files attribute of np.load (so variant inputs can be built in memory)."""
+    def __init__(self, z):
+        super().__init__({k: z[k] for k in z.files})
+
+    @property
+    def files(self):
+        return list(self.keys())
 
 
 def gap_rank(z, l, dm, k=400):
@@ -131,14 +149,28 @@ def main():
     ap.add_argument("--cov", default="full", choices=["full", "shape"], help="full covariance (default) or shape noise only")
     ap.add_argument("--lss", default=None, help="L(z) model json (default destacking.lss.DEFAULT)")
     ap.add_argument("--intr", default=None, help="intrinsic tables (default OUT_Y6/cov/intrinsic_wazp.npz)")
+    ap.add_argument("--dz-prior", type=float, default=None, help="width of the Gaussian dz_src prior (default 0.02; systematics test)")
+    ap.add_argument("--hmf", default="tinker08", help="colossus halo mass function model for the population prior (systematics test)")
+    ap.add_argument("--cmodel", default="power", choices=["power", "diemer"], help="mean c-M relation: power law or Diemer & Joyce (2019)")
+    ap.add_argument("--drop-bins", default="", help="comma-separated radial-bin indices to exclude (systematics test)")
     ap.add_argument("--fit-budget", type=float, default=None,
                     help="stop L-BFGS-B after this many seconds (then compute the Hessian), so a job cannot time out before writing")
     a = ap.parse_args(); t0 = time.perf_counter()
-    x = np.load(a.sim); truth = json.loads(str(x["truth"])); set_priors(x)
+    x = NpzDict(np.load(a.sim)); truth = json.loads(str(x["truth"])) if "truth" in x.files else {}; set_priors(x)
+    if not truth and a.start == "truth":
+        a.start = "generic"                                       # real data: no truth to start from
+    if a.dz_prior is not None:
+        PRIORS["dz_src"] = (0.0, a.dz_prior)
+    if a.drop_bins:
+        d = np.array(x["d"], float); d[:, [int(i) for i in a.drop_bins.split(",")]] = np.nan; x["d"] = d   # masked by the engine
     gy = gap_rank(x["z"], x["l"], x["dm"])
     kw = dict(mass_quad=QUAD[0], K=QUAD[1], off_quad=QUAD[2], O=a.osplit, chunk=a.chunk, cscatter="gh6",
-              snr_model=os.path.join(HERE, "wazp_snr_model.json"), gap_y=gy, binavg=a.binavg, rich_err=a.rich_err)
+              snr_model=os.path.join(HERE, "wazp_snr_model.json"), gap_y=gy, binavg=a.binavg, rich_err=a.rich_err, hmf=a.hmf, cmodel=a.cmodel)
     ENG, names, tcov, lssp, intr = make_engine(x, a.cov, a.lss, a.intr, **kw); truth.update(tcov)
+    if a.cmodel == "diemer":
+        names = [k for k in names if k not in ("c0", "alpha_cm", "beta_cm")] + ["dj_a0", "dj_b0", "dj_calpha"]
+        for k in ("dj_a0", "dj_b0", "dj_calpha"):
+            truth.setdefault(k, GENERIC[k])
     FIXED = {k: float(v) for k, v in (kv.split("=") for kv in a.fix.split(",") if kv)}
     FREE = [k for k in names if k not in FIXED]
     SC = np.array([WIDTH[k] for k in FREE]); X0 = np.array([truth[k] if a.start == "truth" else GENERIC[k] for k in FREE])
@@ -146,8 +178,8 @@ def main():
     rng = np.random.default_rng(abs(hash(a.sim)) % 2 ** 31 if a.start_seed is None else a.start_seed)
     xs = np.clip(rng.normal(0, 1, len(FREE)) if a.start == "truth" else np.zeros(len(FREE)), [b[0] for b in bnds], [b[1] for b in bnds])
     if a.start_from:
-        prev = json.load(open(a.start_from))["best"]
-        xs = np.clip(np.array([(prev[k] - x0) / w for k, x0, w in zip(FREE, X0, SC)]), [b[0] for b in bnds], [b[1] for b in bnds])
+        prev = json.load(open(a.start_from)); prev = prev["best"] if "best" in prev else prev["params"]   # fit json or nautilus max-L json
+        xs = np.clip(np.array([(prev.get(k, x0) - x0) / w for k, x0, w in zip(FREE, X0, SC)]), [b[0] for b in bnds], [b[1] for b in bnds])
     P = len(FREE); h = 0.2; ncall = [0]; it = [0]
     print(f"N={ENG.N}, free {FREE}, fixed {FIXED}, start {a.start}; engine ready [{time.perf_counter() - t0:.0f}s]", flush=True)
     with mp.get_context("fork").Pool(min(a.ncpu, 2 * P + 1)) as pool:
@@ -230,14 +262,14 @@ def main():
                on_bound=[k for k, v_, b in zip(FREE, r.x, bnds) if min(abs(v_ - b[0]), abs(v_ - b[1])) < 1e-3],
                near_bound_no_error=[FREE[i] for i in range(Pf) if i not in inner], convergence=conv, lnZ_laplace=lnZ,
                laplace_complete=bool(len(inner) == Pf), ln_B01_gamma_savage_dickey=sd, quad=QUAD, osplit=a.osplit, binavg=a.binavg, cscatter="gh6", rich_err=a.rich_err,
-               start_from=a.start_from, start=a.start, start_seed=a.start_seed, priors={k: list(v) for k, v in PRIORS.items()},
+               start_from=a.start_from, start=a.start, dz_prior=a.dz_prior, hmf=a.hmf, cmodel=a.cmodel, drop_bins=a.drop_bins, start_seed=a.start_seed, priors={k: list(v) for k, v in PRIORS.items()},
                start_point={k: float(x0 + w * v) for k, x0, w, v in zip(FREE, X0, SC, xs)})
     json.dump(res, open(a.out, "w"), indent=1)
-    print("  ".join(f"{k} {best[k]:+.4f}±{e:.4f} (truth {truth[k]:+.4f})" for k, e in zip(FREE, err)), flush=True)
+    print("  ".join(f"{k} {best[k]:+.4f}±{e:.4f} (truth {truth.get(k, np.nan):+.4f})" for k, e in zip(FREE, err)), flush=True)
     print(f"convergence: max Newton step {conv.get('max_abs_newton_step_over_sigma', float('nan')):.3f} sigma, lnL to peak "
           f"{conv.get('dlnL_to_peak', float('nan')):.4f}; lnZ (Laplace{'' if len(inner) == Pf else ', incomplete'}) {lnZ}; "
           f"ln B01(gamma_cm = 0) {sd}", flush=True)
-    print(f"DONE fit N={ENG.N}: gamma_cm {best['gamma_cm']:+.4f} ± {res['err'].get('gamma_cm', float('nan')):.4f} (truth {truth['gamma_cm']:+.4f}); "
+    print(f"DONE fit N={ENG.N}: gamma_cm {best['gamma_cm']:+.4f} ± {res['err'].get('gamma_cm', float('nan')):.4f} (truth {truth.get('gamma_cm', np.nan):+.4f}); "
           f"success {r.success} ({r.message}); {ncall[0]} calls, {res['seconds'] / 60:.0f} min; Hessian pos.def. {posdef}", flush=True)
 
 

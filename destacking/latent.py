@@ -1,6 +1,6 @@
 """Joint likelihood of individual cluster lensing profiles with latent mass, concentration and centring (destacking
 paper 1.1, revision of December 2026).  Class Engine evaluates ln L for N ~ 16,000 clusters
-in about a minute per call on one core (fiducial configuration below).
+in about 20 s per call on one core (fiducial configuration below; 19 s measured on the real-data input).
 
 The model, per cluster c (redshift z_c, measured log10 richness l_c with error e_c [dex], magnitude gap dm_c, profile
 d_c on B radial bins with covariance C_c):
@@ -19,6 +19,8 @@ d_c on B radial bins with covariance C_c):
   N(rho_dm u, 1 - rho_dm^2).
 * Concentration: log10 c = c0 + alpha_cm (m - 14.3) + beta_cm log10[(1+z)/1.35] + gamma_cm dm + eps, eps ~ N(0, sig_lnc/ln 10),
   averaged exactly over Gauss-Hermite nodes in ln c (cscatter="ghN"; True = first-order rank-1 covariance term, False = none).
+  With cmodel="diemer" the mean relation is instead the Diemer & Joyce (2019) model, log10 c = log10 c_DJ19(M, z; a_0, b_0,
+  c_alpha) + gamma_cm dm, with dj_a0, dj_b0, dj_calpha free and kappa, a_1, b_1 at the published median values (DJ19_FIXED).
 * Centring: a fraction f_mis is miscentred, with a latent offset from a Rayleigh distribution of width
   sigma_c = sigma_off (lambda_hat_c / 40)^s_off [Mpc]; the offset is integrated per cluster.
 * Profiles: NFW Delta Sigma (centred: analytic; offset: table F(ln x, ln y) of destacking.offsets, bilinear), plus the
@@ -29,7 +31,7 @@ d_c on B radial bins with covariance C_c):
   with -1/2 ln|C_ck| inside the node sum.  With rdz, the model is multiplied by (1 + m_shear)(1 + r_cb dz_src).
   Unmeasured bins (NaN in d or C) are left out of the cluster's likelihood.
 
-Parameters (dict p): a, b, b_z, sig_lnlam, c0, alpha_cm, beta_cm, gamma_cm, f_mis, sigma_off; optional s_off, sig_lnc,
+Parameters (dict p): a, b, b_z, sig_lnlam, c0, alpha_cm, beta_cm (or dj_a0, dj_b0, dj_calpha), gamma_cm, f_mis, sigma_off; optional s_off, sig_lnc,
 rho_snr, rho_dm, c_ell, c_corr, m_shear, dz_src (required when the corresponding option is on).
 
 Configuration of the paper 1.1 revision (paper_1_1/revision/fit_sim_y6.py, make_engine): mass_quad="gh", K=8,
@@ -101,6 +103,11 @@ def log_rich_het(mu_l, lt, lB, si):
     return mx[..., 0] + np.log(np.exp(A - mx).sum(2)) - np.log(si)
 
 
+# Diemer & Joyce (2019) c200c model, median parameters (colossus modelDiemer19); kappa, a_1, b_1 stay fixed with cmodel="diemer"
+DJ19_MEDIAN = dict(kappa=0.41, a_0=2.45, a_1=1.82, b_0=3.20, b_1=2.30, c_alpha=0.21)
+DJ19_FIXED = ("kappa", "a_1", "b_1")
+
+
 class Bilinear:
     """f(u, v) on a regular (u, v) grid, linear in each, clamped at the edges; float32 arithmetic."""
 
@@ -159,6 +166,9 @@ class Engine:
       rich_err           "het" (error at the true richness, integrated) or "fixed".
       intr               dict or path of the intrinsic-covariance tables (intrinsic_wazp.py: radii, lnc, lnrs, Crel,
                          zgrid, T, bias_z, bias_logM, bias); None: covariance C only (c_ell, c_corr unused).
+      hmf                colossus halo mass function model of the population prior (default "tinker08").
+      cmodel             mean concentration relation: "power" (c0, alpha_cm, beta_cm) or "diemer" (Diemer & Joyce 2019 with
+                         dj_a0, dj_b0, dj_calpha free).
       rdz                (N, B) response of each bin to a common source-redshift shift (from the measurement); None: no
                          calibration nuisances.
     Main methods: loglike(p) (total, including the Gaussian normalisation), loglike_per_cluster(p) (N values without the
@@ -167,7 +177,7 @@ class Engine:
     """
 
     def __init__(self, z, loglam, loglam_err, dm, R, d, C, mass_quad="gh", K=12, off_quad="quantile", O=12,
-                 chunk=2000, cscatter=False, snr_model=None, gap_y=None, binavg=0, rich_err="fixed", intr=None, rdz=None):
+                 chunk=2000, cscatter=False, snr_model=None, gap_y=None, binavg=0, rich_err="fixed", intr=None, rdz=None, hmf="tinker08", cmodel="power"):
         self.z = np.asarray(z, float); self.N = len(self.z); self.R = np.asarray(R, float); self.B = len(self.R)
         self.l, self.e, self.dm = map(lambda a: np.asarray(a, float), (loglam, loglam_err, dm))
         # cscatter: False (none), True (first order: rank-1 covariance term), or "ghN": exact, the profile averaged over
@@ -248,7 +258,7 @@ class Engine:
         self.lzz = np.log10((1 + self.z) / (1 + ZP))
         # halo mass function ln dn/dlogM on (z, logM), bias b(z, logM200c), linear two-halo shape per cluster
         from destacking.selection import Population
-        pop = Population(1.0, (max(self.z.min() - 0.02, 0.01), self.z.max() + 0.02), tabulate=False)
+        pop = Population(1.0, (max(self.z.min() - 0.02, 0.01), self.z.max() + 0.02), model=hmf, tabulate=False)
         zt = np.linspace(max(self.z.min() - 0.03, 0.0), self.z.max() + 0.03, 41); mt = np.linspace(11.0, 16.5, 221)
         Zt, Mt = np.meshgrid(zt, mt, indexing="ij")
         self.lnn = Bilinear(zt, mt, np.log(pop._dn_dlogM_exact(Mt, Zt)), np.float64)
@@ -260,6 +270,22 @@ class Engine:
         assert np.all(cb > 0), "Diemer19 concentration failed on the bias grid"
         Mx, _ = lx.to_xlensing_mass(10 ** Mb.ravel(), cb)
         self.bias = Bilinear(zt, mb, np.asarray(xm.Bias(Zb.ravel(), Mx), float).reshape(Zb.shape), np.float64)
+        assert cmodel in ("power", "diemer"); self.cmodel = cmodel
+        if cmodel == "diemer":
+            # Diemer & Joyce (2019) ingredients in the colossus cosmology: peak height nu(M, z), power-spectrum slope
+            # n_eff(M, z) at kappa = 0.41, alpha_eff(z), and colossus's own table of the inverted G(c) (log10 c of (rhs, n_eff))
+            from colossus.lss import peaks
+            cconc.concentration(1e14, "200c", 0.3, model="diemer19")                     # builds/loads the G(c) table
+            st = cconc._getStorageUser()
+            self.dj_Gc = st.getStoredObject("diemer19_Gc", interpolator=True)
+            self.dj_Gmin = st.getStoredObject("diemer19_Gmin", interpolator=True)
+            self.dj_Gmax = st.getStoredObject("diemer19_Gmax", interpolator=True)
+            md = np.linspace(11.0, 16.5, 221); nu = np.empty((len(zt), len(md))); ne = np.empty_like(nu)
+            for i, zz in enumerate(zt):
+                nu[i] = peaks.peakHeight(10 ** md * h, float(zz))
+                ne[i] = peaks.powerSpectrumSlope(nu[i], float(zz), slope_type="sigma", scale=DJ19_MEDIAN["kappa"])
+            self.dj_lnu = Bilinear(zt, md, np.log(nu), np.float64); self.dj_neff = Bilinear(zt, md, ne, np.float64)
+            self.dj_aeff = np.array([cconc._diemer19_alpha_eff(float(zz)) for zz in self.z])
         dsl = np.asarray(xm.Delta_Sigma_l(self.z, self.Rp) / 1e12, float).reshape(self.N, len(self.Rp))
         if self.S:
             dsl = (dsl.reshape(self.N, self.B, self.S) * self.Wavg[None]).sum(-1)
@@ -346,10 +372,25 @@ class Engine:
         return sig[:, None] * np.sqrt(2 * u)[None, :], np.broadcast_to(np.log(w), (n, self.O))
 
     # ── model and likelihood ───────────────────────────────────────────────
+    def log10c_diemer(self, p, m, sl):
+        """log10 c200c of the Diemer & Joyce (2019) model at log10 M200c = m (n, K) for clusters sl, with a_0, b_0, c_alpha
+        from p (dj_a0, dj_b0, dj_calpha) and kappa, a_1, b_1 at DJ19_MEDIAN (colossus _diemer19_general, the right-hand side
+        clipped to the range where G(c) is invertible)."""
+        zz = np.broadcast_to(self.z[sl][:, None], m.shape)
+        nu = np.exp(self.dj_lnu(zz, m)); ne = self.dj_neff(zz, m)
+        A = p["dj_a0"] * (1.0 + DJ19_MEDIAN["a_1"] * (ne + 3.0)); B = p["dj_b0"] * (1.0 + DJ19_MEDIAN["b_1"] * (ne + 3.0))
+        C = 1.0 - p["dj_calpha"] * (1.0 - self.dj_aeff[sl])[:, None]
+        rhs = np.log10(A / nu * (1.0 + nu ** 2 / B)).ravel(); nf = ne.ravel()
+        rhs = np.clip(rhs, self.dj_Gmin(nf), self.dj_Gmax(nf))
+        return self.dj_Gc(rhs, nf, grid=False).reshape(m.shape) + np.log10(C)
+
     def profiles(self, p, m, sl, roff, dlc=None):
         """(n, K, 1+O, B) centred + offset one-halo plus two-halo Delta Sigma [Msun/pc^2], and J = d mu_cen/d ln c."""
         z = self.z[sl]
-        lc = (p["c0"] + p["alpha_cm"] * (m - MP) + p["beta_cm"] * self.lzz[sl][:, None] + p["gamma_cm"] * self.dm[sl][:, None])
+        if self.cmodel == "diemer":
+            lc = self.log10c_diemer(p, m, sl) + p["gamma_cm"] * self.dm[sl][:, None]
+        else:
+            lc = (p["c0"] + p["alpha_cm"] * (m - MP) + p["beta_cm"] * self.lzz[sl][:, None] + p["gamma_cm"] * self.dm[sl][:, None])
         if dlc is not None:
             lc = lc + dlc[None, :]                                                          # exact c scatter: offsets in log10 c per node
         c = 10 ** lc; M = 10 ** m

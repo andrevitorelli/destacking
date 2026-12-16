@@ -65,7 +65,7 @@ Lensing (stage `lensing`, on a computing cluster: needs the Y6 source tables of 
     (sums6 row 6 / row 1), for the dz_src nuisance; the truth of the nuisances is m_shear = dz_src = 0.
 
 usage:
-  python sim_y6.py population OUT_DIR SEED [--gamma G] [--truth truth.json] [--shapes bon15hydro|bon15|uniform] [--orient-eps EPS]
+  python sim_y6.py population OUT_DIR SEED [--gamma G] [--truth truth.json] [--shapes bon15hydro|bon15|uniform] [--orient-eps EPS] [--n N]
                              [--u-model het|fixed] [--paired-rng]   (test options, 2026-12-10) [--z-model sim|real]
   python sim_y6.py lensing    OUT_DIR SEED [--ncpu 32] [--spherical] [--first N] [--test-noiseless] [--exact-z] [--shape-free]
                              [--lss JSON] [--intr NPZ] [--c-corr 1.4] [--no-cov-noise] [--sources synthetic|y6] [--density 7.9]
@@ -86,6 +86,7 @@ from destacking.paths import WAZP_CAT as CAT       # $WAZP_CAT, default DATA_ROO
 SNR_MODEL = os.path.join(HERE, "wazp_snr_model.json")
 MP, ZP, LAM_MIN, LAM_PIV, SNR_MIN, DM_C, MIN_SRC = 14.3, 0.35, 25.0, 40.0, 3.0, 0.9, 10
 R6 = np.logspace(-0.6, 0.6, 6)
+GRIDS = {6: R6, 8: np.logspace(-0.8, 0.6, 8)}     # fit-bin centres: DES-like (6, as the real data), LSST-like (8)
 TRUTH = dict(a=np.log10(35.0), b=0.8, b_z=0.0, sig_lnlam=0.30, rho_snr=0.3, rho_dm=0.0,
              c0=np.log10(4.0), alpha_cm=-0.10, beta_cm=-0.30, gamma_cm=0.0, sig_lnc=0.35,
              f_mis=0.35, sigma_off=0.39, s_off=0.4)
@@ -183,13 +184,14 @@ class FixedStream:
         return stats.beta.ppf(self.random(), a, b)
 
 
-def population(out, seed, truth, shapes="bon15hydro", eps=0.0, u_model="het", paired_rng=False, z_model="sim"):
+def population(out, seed, truth, shapes="bon15hydro", eps=0.0, u_model="het", paired_rng=False, z_model="sim", n=None):
     """Stage 1: draw one realisation of the cluster population (module docstring, 'Population') with the parameters TRUTH
     updated by `truth`, and write OUT/pop_{seed}.npz (true and observed properties per cluster, shapes, offsets, truth)."""
     sys.path.insert(0, HERE)
     from destacking import latent as E
     p = dict(TRUTH, **truth); rng = np.random.default_rng([20261209, seed])
-    S = real_sample(); N = len(S["ZPHOT"]); dmg = MGRID[1] - MGRID[0]
+    S = real_sample(); N = len(S["ZPHOT"]) if n is None else int(n); dmg = MGRID[1] - MGRID[0]
+    assert n is None or z_model == "sim", "--n needs --z-model sim (the real redshifts fix N)"
     sm = json.load(open(SNR_MODEL)); q = np.asarray(sm["params"], float)
     zsim = z_model == "sim"
     if zsim:
@@ -364,7 +366,7 @@ def synth_field(rng, zl):
 
 def lens_one(k):
     """Shear and measure cluster k of the population held in the global G: draw its source field, apply the triaxial
-    NFW + two-halo shear about the true centre, measure about the catalogue centre.  Returns (k, dict of the 6- and 16-bin
+    NFW + two-halo shear about the true centre, measure about the catalogue centre.  Returns (k, dict of the fit-grid and 16-bin
     sums in measure_y6's row convention, number of sources), or (k, None) if the cluster is dropped."""
     import measure_y6 as M
     import xlensing.sims as xs_
@@ -428,11 +430,11 @@ def lens_one(k):
     et = -e.real * np.cos(2 * th) - e.imag * np.sin(2 * th); ex = -e.real * np.sin(2 * th) + e.imag * np.cos(2 * th)
     R = sep * M.da(zl); W = w * inv * invr; wi = w * inv
     vals = [np.ones(n), W, wi * et, wi * ex, wi ** 2, wi ** 2 * np.abs(e) ** 2 / 2, wi * dinvr]
-    return k, dict(s6=np.array(M.binsum(R, vals, M.E6)), s16=np.array(M.binsum(R, vals, M.E16)), n=n)
+    return k, dict(s6=np.array(M.binsum(R, vals, G["E_fit"])), s16=np.array(M.binsum(R, vals, M.E16)), n=n)
 
 
 def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefree=False, lss_json=None, intr=None,
-            c_corr=1.4, cov_noise=True, sources="synthetic", density=DENSITY):
+            c_corr=1.4, cov_noise=True, sources="synthetic", density=DENSITY, grid=6):
     """Stage 2: lens every cluster of OUT/pop_{seed}.npz (lens_one in a process pool), add the large-scale-structure and
     correlated-halo noise, and write OUT/sim_{seed}.npz in the engine's input format (z, l, e, dm, R, d, C, rdz, sums6,
     truth, ...)."""
@@ -453,8 +455,9 @@ def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefre
     t0 = time.time()
     P = dict(np.load(f"{out}/pop_{seed}.npz")); N = len(P["z"]) if not first else first
     synthetic = sources == "synthetic"
+    RF = GRIDS[grid]; NB = len(RF)                 # fit grid (bin centres, Mpc) and its size
     G.update(pop=P, seed=seed, spherical=spherical, noiseless=noiseless, exactz=exactz, shapefree=shapefree, synthetic=synthetic,
-             density=density)
+             density=density, E_fit=getattr(M, f"E{grid}"))
     M.G["foot"] = y6_footprint; M.G["src"] = {}
     with h5py.File(f"{M.PROD}/sources_noshear.h5", "r") as f:
         cols = ["e1", "e2", "w", "z", "zsig"] + ([] if synthetic else ["ra", "dec", "pix_start"])
@@ -477,14 +480,14 @@ def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefre
     from destacking import latent as E
     from destacking import lss
     from destacking.paths import OUT_Y6
-    intr = intr or os.path.join(OUT_Y6, "cov", "intrinsic_wazp.npz"); lssp = lss.load(lss_json)
-    eng = E.Engine(P["z"][:N], P["l"][:N], P["e"][:N], P["dm"][:N], R6, np.zeros((N, 6)), np.tile(np.eye(6), (N, 1, 1)), mass_quad="gh", K=4,
+    intr = intr or os.path.join(OUT_Y6, "cov", "intrinsic_wazp.npz" if grid == 6 else f"intrinsic_wazp_{grid}.npz"); lssp = lss.load(lss_json)
+    eng = E.Engine(P["z"][:N], P["l"][:N], P["e"][:N], P["dm"][:N], RF, np.zeros((N, NB)), np.tile(np.eye(NB), (N, 1, 1)), mass_quad="gh", K=4,
                    intr=intr)
     G["bias"] = eng.bias(P["z"][:N], P["logM"][:N])
     Rg = np.logspace(-2.5, 1.0, 120); G["lnR2h"] = np.log(Rg)
     G["ds2h"] = np.asarray(xm.Delta_Sigma_l(P["z"][:N], Rg) / 1e12, float).reshape(N, len(Rg))
     print(f"tables ready [{time.time() - t0:.0f}s]", flush=True)
-    S6 = np.full((N, 7, 6), np.nan); S16 = np.full((N, 7, 16), np.nan); nsrc = np.zeros(N, int); done = 0
+    S6 = np.full((N, 7, NB), np.nan); S16 = np.full((N, 7, 16), np.nan); nsrc = np.zeros(N, int); done = 0
     with mp.get_context("fork").Pool(ncpu) as pool:
         for k, r in pool.imap_unordered(lens_one, range(N), chunksize=4):
             if r is not None:
@@ -504,20 +507,20 @@ def lensing(out, seed, ncpu, spherical, first, noiseless, exactz=False, shapefre
     if cov_noise and not (noiseless or shapefree):
         rng = np.random.default_rng([20261210, seed, 11])
         z_, m_ = P["z"][:N], P["logM"][:N]
-        d = d + lss.draw(z_, R6, lssp, rng)
+        d = d + lss.draw(z_, RF, lssp, rng)
         Cc = c_corr * eng.bh(z_, m_)[:, None, None] * eng.Tc.astype(float)
-        d = d + np.einsum("nab,nb->na", np.linalg.cholesky(Cc + 1e-9 * np.eye(6)), rng.normal(size=(N, 6)))
+        d = d + np.einsum("nab,nb->na", np.linalg.cholesky(Cc + 1e-9 * np.eye(NB)), rng.normal(size=(N, NB)))
         noise_terms = ["lss", "corr"]
     with np.errstate(invalid="ignore", divide="ignore"):
         rdz = S6[:, 6] / S6[:, 1]
     d = np.where(meas, d, np.nan); var = np.where(meas, var, np.nan); rdz = np.where(meas, rdz, 0.0)
-    C = np.zeros((N, 6, 6)); C[:, np.arange(6), np.arange(6)] = np.where(meas, var, 1.0)
+    C = np.zeros((N, NB, NB)); C[:, np.arange(NB), np.arange(NB)] = np.where(meas, var, 1.0)
     keep = meas.any(1)
     tag = ("_sph" if spherical else "") + ("_noiseless" if noiseless else "") + ("_exactz" if exactz else "") + ("_shapefree" if shapefree else "") + (f"_first{first}" if first else "")
     sel = {k: P[k][:N][keep] for k in ("ID", "z", "l", "e", "dm", "logM", "lc", "mis", "roff", "u", "y", "log10_snr")}
     truth_cov = dict(c_corr=c_corr if "corr" in noise_terms else 0.0, m_shear=0.0, dz_src=0.0, noise_terms=noise_terms,
-                     lss_model=lssp, intr=os.path.basename(intr), sources=sources, density=density if synthetic else None)
-    np.savez(f"{out}/sim_{seed}{tag}.npz", R=R6, d=d[keep], C=C[keep], rdz=rdz[keep], sums6=S6[keep], sums16=S16[keep], n_src=nsrc[keep],
+                     lss_model=lssp, intr=os.path.basename(intr), sources=sources, density=density if synthetic else None, grid=grid)
+    np.savez(f"{out}/sim_{seed}{tag}.npz", R=RF, d=d[keep], C=C[keep], rdz=rdz[keep], **{f"sums{NB}": S6[keep]}, sums16=S16[keep], n_src=nsrc[keep],
              bias=G["bias"][keep], sigma_e2=s2, truth=P["truth"], truth_gen=P["truth_gen"], truth_cov=json.dumps(truth_cov), **sel)
     print(f"lensing seed {seed}{tag} ({sources} sources): {keep.sum()} of {N} clusters measured ({(~cov_ok).sum()} outside the Y6 coverage cut); "
           f"bins measured {meas[keep].mean():.3f}; median sources {np.median(nsrc[keep]):.0f} [{(time.time() - t0) / 60:.1f} min]", flush=True)
@@ -544,12 +547,14 @@ if __name__ == "__main__":
     ap.add_argument("--sources", default="synthetic", choices=["synthetic", "y6"],
                     help="synthetic: one synthetic field per cluster (default, paper 1.1 scheme); y6: real Y6 sources at the real cluster positions (2026-12-09 to 12-11 runs)")
     ap.add_argument("--density", type=float, default=DENSITY, help="synthetic source density [arcmin^-2]")
+    ap.add_argument("--grid", type=int, default=6, choices=[6, 8], help="fit grid: 6 bins 0.25-3.98 Mpc (DES-like) or 8 bins 0.16-3.98 Mpc (LSST-like)")
+    ap.add_argument("--n", type=int, default=None, help="population size (default: the real sample's; LSST-like 80000)")
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
     if a.stage == "population":
         tr = json.load(open(a.truth)) if a.truth else {}
         if a.gamma is not None:
             tr["gamma_cm"] = a.gamma
-        population(a.out, a.seed, tr, a.shapes, a.orient_eps, a.u_model, a.paired_rng, a.z_model)
+        population(a.out, a.seed, tr, a.shapes, a.orient_eps, a.u_model, a.paired_rng, a.z_model, a.n)
     else:
         lensing(a.out, a.seed, a.ncpu, a.spherical, a.first, a.test_noiseless, a.exact_z, a.shape_free, a.lss, a.intr,
-                a.c_corr, not a.no_cov_noise, a.sources, a.density)
+                a.c_corr, not a.no_cov_noise, a.sources, a.density, a.grid)

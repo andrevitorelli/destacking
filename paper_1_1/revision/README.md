@@ -151,6 +151,70 @@ richness and concentration scatters, so `fit_stack_y6.py` fixes them at the simu
 (`--fix-truth`); on real data, give their values with `--fix sig_lnc=…,sig_lnlam=…`. Both fits take a few minutes on
 12 cores.
 
+On the real data the scatters are fixed at the joint fit's medians, with the simulation values as a sensitivity check:
+
+```
+python fit_stack_y6.py OUT/real/real_y6_bnorm.npz OUT/real/stacks/forward_jointscat.json --ncpu 12 --fix sig_lnlam=0.0786,sig_lnc=0.2709
+python fit_stack_y6.py OUT/real/real_y6_bnorm.npz OUT/real/stacks/forward_simscat.json   --ncpu 12 --fix sig_lnlam=0.30,sig_lnc=0.35
+python twostep_y6.py   OUT/real/real_y6_bnorm.npz OUT/real/stacks/twostep.json           --ncpu 12
+```
+
+## 9. Covariance between clusters
+
+`pair_residual_cov.py` measures how much the product likelihood understates the errors because overlapping clusters
+share sources and large-scale structure, including the clustering of clusters: it compares the sum of products of
+the per-cluster score vectors over overlapping pairs with the same sum after permuting partners within redshift
+slices, at the best fit (see its docstring for the inputs: the measurement, the shared-shape-noise and random-pair
+LSS cross-covariances of `cross_cov_wazp.py` and `lss_cross_wazp.py`).
+
+## 10. Systematic budget of the real-data fit
+
+Maximum-likelihood fits of the real data, each started from the nautilus maximum-likelihood point
+(`fit_sim_y6.py` accepts the real-data input and its `.json`); the budget is the shift of each variant from the baseline:
+
+```
+S="--start-from OUT/real/naut_real_maxl.json --fit-budget 10800"
+sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_bnorm.npz,OUTJ=OUT/real/sys/sys_base.json,ARGS="$S" fit_sim_y6.slurm
+sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6.npz,OUTJ=OUT/real/sys/sys_rawboost.json,ARGS="$S" fit_sim_y6.slurm
+sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_bnorm.npz,OUTJ=OUT/real/sys/sys_dz04.json,ARGS="$S --dz-prior 0.04" fit_sim_y6.slurm
+sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_bnorm.npz,OUTJ=OUT/real/sys/sys_drop0.json,ARGS="$S --drop-bins 0" fit_sim_y6.slurm
+sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_bnorm.npz,OUTJ=OUT/real/sys/sys_despali.json,ARGS="$S --hmf despali16" fit_sim_y6.slurm
+```
+
+`real_y6.npz` is the input built without `--boost-norm` (raw boost). Richness–orientation coupling: paired
+simulations (same random draws) without and with the coupling at the upper limit, seeds 1–5:
+
+```
+sbatch --time=04:30:00 --export=ALL,OUTD=OUT/sims_y6_sys/eps0,SEED=1,GAMMA=0.0,POP=1,PARGS="--orient-eps 0 --paired-rng",FARGS="--fit-budget 10800" simfit.slurm
+sbatch --time=04:30:00 --export=ALL,OUTD=OUT/sims_y6_sys/eps1,SEED=1,GAMMA=0.0,POP=1,PARGS="--orient-eps 1 --paired-rng",FARGS="--fit-budget 10800" simfit.slurm
+```
+
+Halo-shape model of the triaxiality correction: `python triax_profile_calib.py OUT/triax_calib_dmo --shapes bon15`
+(dark-matter-only shapes, against the default hydrodynamic ones).
+
+## 11. Diemer & Joyce (2019) concentration relation
+
+The power-law concentration relation replaced by the Diemer & Joyce (2019) model with a_0, b_0 and c_alpha free
+(kappa, a_1, b_1 at the published median values) plus the magnitude-gap term (`destacking.latent`, `cmodel="diemer"`):
+
+```
+sbatch --time=05:00:00 --export=ALL,SIM=OUT/real/real_y6_bnorm.npz,OUTJ=OUT/real/sys/diemer_real.json,ARGS="--cmodel diemer --start-from OUT/real/naut_real_maxl.json --fit-budget 12600" fit_sim_y6.slurm
+```
+
+## 12. LSST-like simulations
+
+80,000 clusters, 30 sources per arcmin², 8 radial bins with centres 0.16–3.98 Mpc. The 8-bin grid needs its own
+intrinsic-covariance tables and triaxiality correction:
+
+```
+python intrinsic_wazp.py OUT/cov/intrinsic_wazp_8.npz --grid 8
+python triax_profile_calib.py OUT/triax_calib_g8 --ndraw 20000 --ncpu 12 --grid 8
+sbatch --time=02:00:00 --export=ALL,CMD="sim_y6.py population OUT/sims_y6_lsst/g3 301 --gamma 0.0833333 --n 80000" pyjob.slurm
+sbatch --time=02:00:00 --export=ALL,OUTD=OUT/sims_y6_lsst/g3,SEED=301,ARGS="--density 30 --grid 8" sim_y6.slurm
+```
+
+The lensing stage picks `intrinsic_wazp_8.npz` for the 8-bin grid and writes the fit-grid sums as `sums8`.
+
 ## Where decisions are recorded
 
 Each choice that changed a result is stated, with its date and the reason, in the docstring of the script that

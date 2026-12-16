@@ -575,7 +575,7 @@ Each integral is a weighted sum over nodes. The paper configuration is the one b
 | richness error | `rich_err="het"` | error at the true richness, integrated on a 161-point grid | `"fixed"`: error at the measured richness |
 
 `chunk` (default 1000 clusters) bounds the memory; it does not change the result. One evaluation for about 16,000
-clusters takes about a minute on one core; the fitting scripts spread the gradient or the sampler over cores.
+clusters takes about 20 s on one core (19 s measured on the real-data input); the fitting scripts spread the gradient or the sampler over cores.
 
 ### 10.4 How to check the numerical choices
 
