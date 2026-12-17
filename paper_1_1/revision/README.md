@@ -175,19 +175,21 @@ LSS cross-covariances of `cross_cov_wazp.py` and `lss_cross_wazp.py`).
 
 ## 10. Systematic budget of the real-data fit
 
-Maximum-likelihood fits of the real data, each started from the nautilus maximum-likelihood point
-(`fit_sim_y6.py` accepts the real-data input and its `.json`); the budget is the shift of each variant from the baseline:
+Each analysis variant is evaluated by importance reweighting of the real-data nautilus posterior
+(`reweight_variants.py`): the likelihood of the fiducial and of the variant analysis is computed at 3000 draws from
+the posterior, and the shift of each parameter's median is the systematic. Maximum-likelihood fits of the variants are
+not used: on the real data they stop at different points of flat directions (miscentring fraction and offset).
 
 ```
-S="--start-from OUT/real/naut_barea_maxl.json --fit-budget 10800"
-sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_barea.npz,OUTJ=OUT/real/sys/sys_base.json,ARGS="$S" fit_sim_y6.slurm
-sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6.npz,OUTJ=OUT/real/sys/sys_rawboost.json,ARGS="$S" fit_sim_y6.slurm
-sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_barea.npz,OUTJ=OUT/real/sys/sys_dz04.json,ARGS="$S --dz-prior 0.04" fit_sim_y6.slurm
-sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_barea.npz,OUTJ=OUT/real/sys/sys_drop0.json,ARGS="$S --drop-bins 0" fit_sim_y6.slurm
-sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_barea.npz,OUTJ=OUT/real/sys/sys_despali.json,ARGS="$S --hmf despali16" fit_sim_y6.slurm
+N=OUT/real/naut_barea.npz; X=OUT/real/real_y6_barea.npz
+python reweight_variants.py $N $X OUT/real/sys/rw_despali.json --variant despali --hmf despali16
+python reweight_variants.py $N $X OUT/real/sys/rw_drop0.json   --variant drop0   --drop-bins 0
+python reweight_variants.py $N $X OUT/real/sys/rw_dz04.json    --variant dz04    --dz-prior 0.04
 ```
 
-`real_y6.npz` is the input built without `--boost-norm` (raw boost). Richness–orientation coupling: paired
+Each likelihood variant takes about 3 h on 37 cores (`--ncpu`) and resumes from its checkpoint (`OUT.partial.npz`).
+
+Richness–orientation coupling: paired
 simulations (same random draws) without and with the coupling at the upper limit, seeds 1–5:
 
 ```

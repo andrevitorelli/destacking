@@ -127,7 +127,8 @@ def make_engine(x, cov="full", lss_path=None, intr_path=None, **kw):
         from destacking import lss
         from destacking.paths import OUT_Y6
         assert "rdz" in x.files, "input has no rdz (sims made before 2026-12-10): rerun the lensing stage, or --cov shape"
-        lssp = lss.load(lss_path); intr = intr_path or os.path.join(OUT_Y6, "cov", "intrinsic_wazp.npz")
+        nb = len(x["R"]); lssp = lss.load(lss_path)          # default tables of the input's grid (6 bins, or 8 for LSST-like)
+        intr = intr_path or os.path.join(OUT_Y6, "cov", "intrinsic_wazp.npz" if nb == 6 else f"intrinsic_wazp_{nb}.npz")
         C = x["C"] + lss.matrix(x["z"], x["R"], **lssp)          # shape noise + L (unmeasured bins are masked by the engine)
         eng = E.Engine(x["z"], x["l"], x["e"], x["dm"], x["R"], x["d"], C, intr=intr, rdz=x["rdz"], **kw)
         tc = json.loads(str(x["truth_cov"])) if "truth_cov" in x.files else {}
