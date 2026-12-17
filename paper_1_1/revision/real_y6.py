@@ -11,6 +11,11 @@ to include the sample's z < 0.1 clusters), from the clusters of the stack and th
     1.1 revision input, real_y6_bnorm.npz, 2026-12-14) the raw boost is first divided by the stack's outer level A, the
     inverse-variance mean of the raw boost at R >= 2.5 Mpc (fit_boost): on WaZP Y6 the raw boost settles at ~0.98, not
     1, at 2.5-4 Mpc, and the plain fit then under-corrects the inner bins.
+    With --boost-area (2026-12-16, the revision's fiducial input real_y6_barea.npz) the boost is a ratio of DENSITIES:
+    weighted sources per unit unmasked area, B_s(R) = (sum W / sum A)_clusters / (sum W / sum A)_randoms, with A the
+    unmasked area of each lens's bin (y6/lens_area_y6.py, MEAS/area.npz).  The outer deficit above is mask geometry:
+    cluster annuli are 1.5% more masked than random annuli at 2.5-4 Mpc and 3-4% less within 0.5 Mpc, so the count boost
+    is low outside and high inside; the density boost removes both, with no outer normalisation.
 Per cluster c in stack s and radial bin b (6 bins, 0.19-5.25 Mpc):
     d = B_s(R_b) [ sum(w <S^-1> e_t) / (R_s sum W) - DS_rand,s ],
     var = B_s(R_b)^2 sigma_e^2 sum((w <S^-1>)^2) / (R_s sum W)^2      (population sigma_e^2, as the simulations),
@@ -19,7 +24,7 @@ bins with fewer than MIN_SRC sources unmeasured; clusters below the coverage cut
 Richness error e = NGALS_UNC / NGALS / ln 10 (per cluster, catalogue); z = ZPHOT; l = log10 NGALS; dm = DELTA_M_I.
 The likelihood adds the large-scale-structure covariance L(z) and the intrinsic terms (destacking.latent).
 
-usage: python real_y6.py MEAS_DIR SAMPLE.fits OUT.npz [--nboot 200]
+usage: python real_y6.py MEAS_DIR SAMPLE.fits OUT.npz [--nboot 200] [--boost-norm | --boost-area]
        sbatch --job-name=real_y6 --cpus-per-task=2 --export=ALL,CMD="real_y6.py MEAS_DIR SAMPLE.fits OUT.npz" pyjob.slurm
 """
 import argparse
@@ -49,24 +54,32 @@ def response(sh, rows):
     return 0.5 * ((e["1p"] - e["1m"]) + (e["2p"] - e["2m"])) / 0.02
 
 
-def boost_curve(n16_c, n16_r, nc, nr):
-    """Raw boost (sum W / N)_clusters / (sum W / N)_randoms per radial bin, from the summed rows (row 1 = sum W) of nc
-    clusters and nr random points."""
+def boost_curve(n16_c, n16_r, nc, nr, area_c=None, area_r=None):
+    """Raw boost per radial bin from the summed rows (row 1 = sum W) of nc clusters and nr random points: counts per lens,
+    (sum W / N)_clusters / (sum W / N)_randoms, or, given the summed unmasked areas of the bins (area_c, area_r),
+    densities (sum W / sum A)_clusters / (sum W / sum A)_randoms."""
+    if area_c is not None:
+        return (n16_c[1] / area_c) / (n16_r[1] / area_r)
     return (n16_c[1] / nc) / (n16_r[1] / nr)
 
 
-def fit_boost(R, B, sd, norm):
-    """Fit the boost curve B(R) +- sd (finite, sd > 0 points used): returns (A, B0, alpha), with the applied boost
-    1 + B0 R^alpha (B0 >= 0, alpha <= 0).  norm=False: A = 1 and the fit is to B.  norm=True: A = the inverse-variance
-    mean of B at R >= 2.5 Mpc, and the fit is to B / A (dilution relative to the stack's own outer source density)."""
-    ok = np.isfinite(B) & (sd > 0)
+def fit_boost(R, B, cov, norm):
+    """Fit the boost curve B(R) exactly as the submitted paper did (wazp_stacked_analysis.fit_boost_models): GLS against
+    the full cluster-bootstrap covariance cov, model 1 + B0 (R / Rs)^alpha (cluster_toolkit boost_powerlaw), start
+    (0.3, 1.0, -1.0), bounds B0 in [0, 20], Rs in [0.01, 50] Mpc, alpha in [-10, 10].  Returns (A, B0', alpha) with the
+    applied boost 1 + B0' R^alpha, B0' = B0 Rs^-alpha.  norm=True: A = the inverse-variance mean of B at R >= 2.5 Mpc and
+    the fit is to B / A; else A = 1.
+    (Restored 2026-12-16.  The Y6 port had replaced it by a diagonal-error fit with alpha <= 0: the precise, bootstrap-
+    correlated outer points then counted as independent and pinned 5-6 of 24 stacks to a constant boost.)"""
+    sd = np.sqrt(np.diag(cov)); ok = np.isfinite(B) & (sd > 0)
     if norm:
         o = ok & (R >= 2.5); A = float(np.sum(B[o] / sd[o] ** 2) / np.sum(1 / sd[o] ** 2))
     else:
         A = 1.0
-    (B0, al), _ = curve_fit(lambda r, B0, al: 1 + B0 * r ** al, R[ok], B[ok] / A, p0=(0.05, -1.0), sigma=sd[ok] / A,
-                            absolute_sigma=True, bounds=([0.0, -6.0], [np.inf, 0.0]), maxfev=20000)
-    return A, float(B0), float(al)
+    (B0, Rs, al), _ = curve_fit(lambda r, B0, Rs, al: 1 + B0 * (r / Rs) ** al, R[ok], B[ok] / A, p0=(0.3, 1.0, -1.0),
+                                sigma=cov[np.ix_(ok, ok)] / A ** 2, absolute_sigma=True,
+                                bounds=((0.0, 0.01, -10.0), (20.0, 50.0, 10.0)), maxfev=20000)
+    return A, float(B0 * Rs ** -al), float(al)
 
 
 def cluster_profiles(x, Rs, ds_rand, B, s2):
@@ -86,8 +99,10 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("meas"); ap.add_argument("sample"); ap.add_argument("out")
     ap.add_argument("--nboot", type=int, default=200)
     ap.add_argument("--boost-norm", action="store_true", help="boost relative to the outer level A (mean raw boost at R >= 2.5 Mpc): fit and apply B / A")
+    ap.add_argument("--boost-area", action="store_true", help="density boost: weighted sources per unit unmasked area (MEAS/area.npz)")
     ap.add_argument("--ncpu", type=int, default=1, help="ignored (single process; accepted for pyjob.slurm)")
     a = ap.parse_args()
+    assert not (a.boost_area and a.boost_norm), "--boost-area replaces --boost-norm"
     S = np.load(f"{a.meas}/sums.npz"); L = np.load(f"{a.meas}/lenses.npz")
     assert "dSfull/dz" in str(S["noshear_rows"]), "measurement without the dz-response row: rerun measure_y6.py"
     E16 = S["edges16"]; R16 = np.sqrt(E16[:-1] * E16[1:])
@@ -98,6 +113,8 @@ def main():
     cuts = np.searchsorted(L["parent"][ri], np.arange(len(ci) + 1))
     rnd_of = {j: ri[cuts[j]:cuts[j + 1]] for j in range(len(ci))}           # sample row -> random lens rows
     n6, n16 = S["s6_noshear"], S["s16_noshear"]
+    A16 = np.load(f"{a.meas}/area.npz")["a16"] if a.boost_area else None                 # (N_lens, 16) unmasked areas
+    ar = (lambda rows_: A16[rows_].sum(0)) if a.boost_area else (lambda rows_: None)
     sh = {k: S[f"s6_{k}"] for k in ("1p", "1m", "2p", "2m")}
 
     samp = Table.read(a.sample); assert np.array_equal(np.asarray(samp["ID"]), np.asarray(L["id"][ci])), "sample/lens order differs"
@@ -122,20 +139,20 @@ def main():
         mem = np.flatnonzero(name == s); rows = ci[mem]; rr = np.concatenate([rnd_of[j] for j in mem])
         Rs = response(sh, rows)
         r6 = n6[rr].sum(0); ds_rand = r6[2] / (Rs * r6[1])
-        Bc = boost_curve(n16[rows].sum(0), n16[rr].sum(0), len(rows), len(rr))
+        Bc = boost_curve(n16[rows].sum(0), n16[rr].sum(0), len(rows), len(rr), ar(rows), ar(rr))
         Bb = []
         for _ in range(a.nboot):
             pk = rng.choice(len(rows), len(rows)); pr = rows[pk]; prr = np.concatenate([rnd_of[j] for j in mem[pk]])
-            Bb.append(boost_curve(n16[pr].sum(0), n16[prr].sum(0), len(pr), len(prr)))
-        Bsd = np.nanstd(np.array(Bb), 0)
-        # physical form B >= 1 falling with R (unbounded fits of three noisy stacks went to B < 1, 2026-12-14); --boost-norm:
-        # relative to the outer level A (fit_boost)
-        A, B0, al = fit_boost(R16, Bc, Bsd, a.boost_norm)
+            Bb.append(boost_curve(n16[pr].sum(0), n16[prr].sum(0), len(pr), len(prr), ar(pr), ar(prr)))
+        Bb = np.array(Bb); Bsd = np.nanstd(Bb, 0); Bcov = np.cov(Bb.T)
+        A, B0, al = fit_boost(R16, Bc, Bcov, a.boost_norm)         # the submitted paper's fit (fit_boost); --boost-norm: relative to the outer level A
+        o = np.isfinite(Bc) & (Bsd > 0) & (R16 >= 2.5)
+        A_out = float(np.sum(Bc[o] / Bsd[o] ** 2) / np.sum(1 / Bsd[o] ** 2))          # outer level of the raw curve (diagnostic)
         B6 = 1 + B0 * R6 ** al
         d[mem], var[mem], rdz[mem] = cluster_profiles(n6[rows], Rs, ds_rand, B6, s2)
-        stacks[s] = dict(n=len(rows), R=float(Rs), A=float(A), B0=float(B0), alpha=float(al), B6=B6.tolist(), ds_rand6=ds_rand.tolist(),
-                         B16=Bc.tolist(), B16_sd=Bsd.tolist(), R16=R16.tolist())
-        print(f"{s:14s} N {len(rows):5d}  R {Rs:.4f}  A {A:.4f}  B(R6) {np.round(B6, 3).tolist()}  DS_rand {np.round(ds_rand, 2).tolist()}", flush=True)
+        stacks[s] = dict(n=len(rows), R=float(Rs), A=float(A), A_outer=A_out, B0=float(B0), alpha=float(al), B6=B6.tolist(), ds_rand6=ds_rand.tolist(),
+                         B16=Bc.tolist(), B16_sd=Bsd.tolist(), B16_cov=Bcov.tolist(), R16=R16.tolist())
+        print(f"{s:14s} N {len(rows):5d}  R {Rs:.4f}  A {A:.4f}  outer {A_out:.4f}  B(R6) {np.round(B6, 3).tolist()}  DS_rand {np.round(ds_rand, 2).tolist()}", flush=True)
 
     nsrc_b = n6[ci][:, 0]
     cov_ok = L["cov"][ci] >= COVER_MIN
@@ -146,7 +163,7 @@ def main():
     np.savez(a.out, R=R6, d=d[keep], C=C[keep], rdz=rdz[keep], sums6=n6[ci][keep], n_src=L["n_src"][ci][keep], sigma_e2=s2,
              ID=np.asarray(samp["ID"])[keep], z=z[keep], l=np.log10(ng[keep]), e=(ngu / ng / np.log(10))[keep], dm=dm[keep],
              log10_snr=np.log10(snr[keep]), in_cosmo=incosmo[keep], stack=name[keep],
-             meta=json.dumps(dict(boost_norm=bool(a.boost_norm), meas=os.path.abspath(a.meas), sample=os.path.abspath(a.sample), min_src=MIN_SRC, cover_min=COVER_MIN,
+             meta=json.dumps(dict(boost_norm=bool(a.boost_norm), boost_area=bool(a.boost_area), meas=os.path.abspath(a.meas), sample=os.path.abspath(a.sample), min_src=MIN_SRC, cover_min=COVER_MIN,
                                   sigma_e2=s2, stacks=stacks, z_edges=zed.tolist(), ng_edges=STACK_NG_EDGES.tolist())))
     print(f"real data: {keep.sum()} of {N} clusters kept ({(~cov_ok).sum()} below the coverage cut); bins measured {meas[keep].mean():.3f}; "
           f"sigma_e^2 {s2:.4f}; IN_COSMO false for {(~incosmo[keep].astype(bool)).sum()} kept clusters -> {a.out}", flush=True)

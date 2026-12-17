@@ -76,12 +76,18 @@ neglected (report of 2026-12-10).
 ## 4. Real-data input of the likelihood
 
 ```
-python real_y6.py OUT/cov/wazp_dz OUT/cov/wazp_sample_y6.fits OUT/real/real_y6_bnorm.npz --boost-norm
+python y6/lens_area_y6.py OUT/cov/wazp_dz --ncpu 8
+python real_y6.py OUT/cov/wazp_dz OUT/cov/wazp_sample_y6.fits OUT/real/real_y6_barea.npz --boost-area
 ```
 
 This applies the shear response, subtracts the random-point signal and corrects for the boost per stack, and writes the
 per-cluster profiles, variances and source-redshift responses in the same format as a simulated realisation. The boost
-is fitted relative to each stack's outer level (`--boost-norm`; the decision is recorded in the module docstring).
+is a ratio of densities: weighted sources per unit unmasked area around the clusters over the same around their random
+points (`--boost-area`). `lens_area_y6.py` measures the unmasked area of every lens's radial bins on the full-resolution
+Y6 joint mask; clusters and random points are masked differently (about 6% more unmasked area within 0.3 Mpc of
+clusters, 1.5% less at 3-4 Mpc), so a ratio of counts per lens would mix the mask into the boost. The boost curve is
+fitted as in the submitted paper (GLS against the full cluster-bootstrap covariance). The earlier input
+`real_y6_bnorm.npz` (`--boost-norm`, counts per lens relative to the outer level) is superseded.
 
 ## 5. Triaxiality correction
 
@@ -118,7 +124,7 @@ python plot_pulls.py OUT/figs/pulls "DES-like scan" OUT/sims_y6_scan/g*/fit_*.js
 
 ```
 sbatch --time=12:00:00 --cpus-per-task=64 --mem=128G --export=ALL,SIM=OUT/sims_y6_scan/g0/sim_4.npz,OUTP=OUT/naut/naut_4,ARGS="" nautilus_sim_y6.slurm
-sbatch --time=12:00:00 --cpus-per-task=64 --mem=128G --export=ALL,SIM=OUT/real/real_y6_bnorm.npz,OUTP=OUT/real/naut_real,ARGS="" nautilus_sim_y6.slurm
+sbatch --time=12:00:00 --cpus-per-task=64 --mem=128G --export=ALL,SIM=OUT/real/real_y6_barea.npz,OUTP=OUT/real/naut_barea,ARGS="" nautilus_sim_y6.slurm
 ```
 
 A run needs about 90,000 likelihood calls (about 36 hours on 64 cores). It writes a checkpoint
@@ -154,9 +160,9 @@ richness and concentration scatters, so `fit_stack_y6.py` fixes them at the simu
 On the real data the scatters are fixed at the joint fit's medians, with the simulation values as a sensitivity check:
 
 ```
-python fit_stack_y6.py OUT/real/real_y6_bnorm.npz OUT/real/stacks/forward_jointscat.json --ncpu 12 --fix sig_lnlam=0.0786,sig_lnc=0.2709
-python fit_stack_y6.py OUT/real/real_y6_bnorm.npz OUT/real/stacks/forward_simscat.json   --ncpu 12 --fix sig_lnlam=0.30,sig_lnc=0.35
-python twostep_y6.py   OUT/real/real_y6_bnorm.npz OUT/real/stacks/twostep.json           --ncpu 12
+python fit_stack_y6.py OUT/real/real_y6_barea.npz OUT/real/stacks/forward_jointscat.json --ncpu 12 --fix sig_lnlam=0.0786,sig_lnc=0.2709
+python fit_stack_y6.py OUT/real/real_y6_barea.npz OUT/real/stacks/forward_simscat.json   --ncpu 12 --fix sig_lnlam=0.30,sig_lnc=0.35
+python twostep_y6.py   OUT/real/real_y6_barea.npz OUT/real/stacks/twostep.json           --ncpu 12
 ```
 
 ## 9. Covariance between clusters
@@ -173,12 +179,12 @@ Maximum-likelihood fits of the real data, each started from the nautilus maximum
 (`fit_sim_y6.py` accepts the real-data input and its `.json`); the budget is the shift of each variant from the baseline:
 
 ```
-S="--start-from OUT/real/naut_real_maxl.json --fit-budget 10800"
-sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_bnorm.npz,OUTJ=OUT/real/sys/sys_base.json,ARGS="$S" fit_sim_y6.slurm
+S="--start-from OUT/real/naut_barea_maxl.json --fit-budget 10800"
+sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_barea.npz,OUTJ=OUT/real/sys/sys_base.json,ARGS="$S" fit_sim_y6.slurm
 sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6.npz,OUTJ=OUT/real/sys/sys_rawboost.json,ARGS="$S" fit_sim_y6.slurm
-sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_bnorm.npz,OUTJ=OUT/real/sys/sys_dz04.json,ARGS="$S --dz-prior 0.04" fit_sim_y6.slurm
-sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_bnorm.npz,OUTJ=OUT/real/sys/sys_drop0.json,ARGS="$S --drop-bins 0" fit_sim_y6.slurm
-sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_bnorm.npz,OUTJ=OUT/real/sys/sys_despali.json,ARGS="$S --hmf despali16" fit_sim_y6.slurm
+sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_barea.npz,OUTJ=OUT/real/sys/sys_dz04.json,ARGS="$S --dz-prior 0.04" fit_sim_y6.slurm
+sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_barea.npz,OUTJ=OUT/real/sys/sys_drop0.json,ARGS="$S --drop-bins 0" fit_sim_y6.slurm
+sbatch --time=04:30:00 --export=ALL,SIM=OUT/real/real_y6_barea.npz,OUTJ=OUT/real/sys/sys_despali.json,ARGS="$S --hmf despali16" fit_sim_y6.slurm
 ```
 
 `real_y6.npz` is the input built without `--boost-norm` (raw boost). Richness–orientation coupling: paired
@@ -198,7 +204,7 @@ The power-law concentration relation replaced by the Diemer & Joyce (2019) model
 (kappa, a_1, b_1 at the published median values) plus the magnitude-gap term (`destacking.latent`, `cmodel="diemer"`):
 
 ```
-sbatch --time=05:00:00 --export=ALL,SIM=OUT/real/real_y6_bnorm.npz,OUTJ=OUT/real/sys/diemer_real.json,ARGS="--cmodel diemer --start-from OUT/real/naut_real_maxl.json --fit-budget 12600" fit_sim_y6.slurm
+sbatch --time=05:00:00 --export=ALL,SIM=OUT/real/real_y6_barea.npz,OUTJ=OUT/real/sys/diemer_real.json,ARGS="--cmodel diemer --start-from OUT/real/naut_barea_maxl.json --fit-budget 12600" fit_sim_y6.slurm
 ```
 
 ## 12. LSST-like simulations
