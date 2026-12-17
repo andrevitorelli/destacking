@@ -59,20 +59,30 @@ def test_fit_boost_recovers_parameters(A):
     real_y6 = pytest.importorskip("real_y6")
     R = np.geomspace(0.16, 4.0, 16); B0, al = 0.01, -2.5; sd = np.full(16, 1e-4)
     B = A * (1 + B0 * R ** al)
-    A_, B0_, al_ = real_y6.fit_boost(R, B, sd, norm=True)
+    A_, B0_, al_ = real_y6.fit_boost(R, B, np.diag(sd ** 2), norm=True)
     assert abs(A_ / A - 1) < 2e-3
     assert np.max(np.abs((1 + B0_ * R ** al_) - B / A_)) < 2e-3
     if A == 1.0:
-        _, B0n, aln = real_y6.fit_boost(R, B, sd, norm=False)
+        _, B0n, aln = real_y6.fit_boost(R, B, np.diag(sd ** 2), norm=False)
         assert abs(B0n - B0) < 1e-4 and abs(aln - al) < 1e-3
 
 
 def test_fit_boost_bounds_keep_boost_physical():
-    """A curve that falls below 1 outward is fitted with B >= 1 (B0 >= 0, alpha <= 0)."""
+    """A curve that falls below 1 outward is fitted with B >= 1 (B0 >= 0) falling with radius (alpha <= 0)."""
     real_y6 = pytest.importorskip("real_y6")
     R = np.geomspace(0.16, 4.0, 16); B = 1.1 - 0.12 * np.log10(R / 0.16) / np.log10(25)
-    _, B0, al = real_y6.fit_boost(R, B, np.full(16, 0.01), norm=False)
+    _, B0, al = real_y6.fit_boost(R, B, np.diag(np.full(16, 0.01 ** 2)), norm=False)
     assert B0 >= 0 and al <= 0
+
+
+def test_boost_curve_density_ratio():
+    """--boost-area: sources in proportion to unmasked area give B = 1 whatever the masking; a per-lens count ratio
+    would carry the area ratio."""
+    real_y6 = pytest.importorskip("real_y6")
+    area_c, area_r = np.full(16, 0.9) * 5, np.full(16, 0.8) * 30           # 5 clusters, 30 random points, different masking
+    n_c, n_r = np.zeros((6, 16)), np.zeros((6, 16)); n_c[1], n_r[1] = 7.0 * area_c, 7.0 * area_r
+    assert np.allclose(real_y6.boost_curve(n_c, n_r, 5, 30, area_c, area_r), 1.0)
+    assert np.allclose(real_y6.boost_curve(n_c, n_r, 5, 30), 0.9 / 0.8)
 
 
 # ── stacks ──────────────────────────────────────────────────────────────────
