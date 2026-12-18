@@ -160,7 +160,7 @@ richness and concentration scatters, so `fit_stack_y6.py` fixes them at the simu
 On the real data the scatters are fixed at the joint fit's medians, with the simulation values as a sensitivity check:
 
 ```
-python fit_stack_y6.py OUT/real/real_y6_barea.npz OUT/real/stacks/forward_jointscat.json --ncpu 12 --fix sig_lnlam=0.0786,sig_lnc=0.2709
+python fit_stack_y6.py OUT/real/real_y6_barea.npz OUT/real/stacks/forward_jointscat.json --ncpu 12 --fix sig_lnlam=0.0730,sig_lnc=0.2472
 python fit_stack_y6.py OUT/real/real_y6_barea.npz OUT/real/stacks/forward_simscat.json   --ncpu 12 --fix sig_lnlam=0.30,sig_lnc=0.35
 python twostep_y6.py   OUT/real/real_y6_barea.npz OUT/real/stacks/twostep.json           --ncpu 12
 ```

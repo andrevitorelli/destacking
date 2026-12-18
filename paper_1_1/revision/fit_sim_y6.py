@@ -111,6 +111,23 @@ def nll(x):
     return -float(ENG.loglike(th)) - ln_gauss_prior(th)
 
 
+NFLOG = None          # OUT.nonfinite.jsonl: one record per non-finite evaluation (set in main)
+
+
+def nll_rec(x):
+    """nll, and if it is not finite, a record of the point in NFLOG: the parameters and which clusters give a non-finite
+    ln L (NaN or -inf; a covariance that is not positive definite sets a whole block of clusters to -inf).  Added
+    2026-12-17: at LSST-like nodes (24 mass, 8 concentration, 6 offset) 7 of 10 fits met non-finite trial points."""
+    v = nll(x)
+    if not np.isfinite(v) and NFLOG:
+        th = theta(np.asarray(x)); lc = ENG.loglike_per_cluster(th); bad = np.flatnonzero(~np.isfinite(lc))
+        rec = dict(theta={k: float(t) for k, t in th.items()}, nll=str(v), n_bad=int(len(bad)), n_nan=int(np.isnan(lc).sum()),
+                   n_inf=int(np.isinf(lc).sum()), bad_idx=bad[:50].tolist(), ln_prior=str(ln_gauss_prior(th)), pid=os.getpid())
+        with open(NFLOG, "a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+    return v
+
+
 def prior_dist(k):
     """Prior of parameter k as a scipy distribution (for nautilus): Gaussian (PRIORS) truncated to BOUNDS, else flat."""
     lo, hi = BOUNDS[k]
@@ -139,11 +156,14 @@ def make_engine(x, cov="full", lss_path=None, intr_path=None, **kw):
 def main():
     """Command-line entry point (see the module docstring for the options); writes OUT_JSON with best, err, cov_scaled,
     convergence checks, Laplace evidence and the Savage-Dickey Bayes factor for gamma_cm = 0."""
-    global ENG, FIXED, FREE, SC, X0
+    global ENG, FIXED, FREE, SC, X0, NFLOG
     ap = argparse.ArgumentParser(); ap.add_argument("sim"); ap.add_argument("out"); ap.add_argument("--ncpu", type=int, default=37)
     ap.add_argument("--fix", default=""); ap.add_argument("--start", default="truth", choices=["truth", "generic"])
-    ap.add_argument("--chunk", type=int, default=1000); ap.add_argument("--binavg", type=int, default=4)
+    ap.add_argument("--chunk", type=int, default=None, help="clusters per block (default 1000 at the fiducial nodes, scaled down for denser rules to keep memory constant)")
+    ap.add_argument("--binavg", type=int, default=4)
     ap.add_argument("--osplit", type=int, default=2)
+    ap.add_argument("--mass-nodes", type=int, default=QUAD[1], help="Gauss-Hermite mass nodes (fiducial 8; LSST-like precision needs 24)")
+    ap.add_argument("--cnodes", type=int, default=6, help="Gauss-Hermite concentration-scatter nodes (fiducial 6; LSST-like 8)")
     ap.add_argument("--rich-err", default="het", choices=["het", "fixed"])   # richness error at the true richness (2026-12-09)
     ap.add_argument("--start-seed", type=int, default=None, help="seed of the random start around the truth (reproducible)")
     ap.add_argument("--start-from", default=None, help="restart L-BFGS-B from the optimum of an earlier fit json (same method)")
@@ -157,6 +177,7 @@ def main():
     ap.add_argument("--fit-budget", type=float, default=None,
                     help="stop L-BFGS-B after this many seconds (then compute the Hessian), so a job cannot time out before writing")
     a = ap.parse_args(); t0 = time.perf_counter()
+    NFLOG = a.out + ".nonfinite.jsonl"
     x = NpzDict(np.load(a.sim)); truth = json.loads(str(x["truth"])) if "truth" in x.files else {}; set_priors(x)
     if not truth and a.start == "truth":
         a.start = "generic"                                       # real data: no truth to start from
@@ -165,7 +186,8 @@ def main():
     if a.drop_bins:
         d = np.array(x["d"], float); d[:, [int(i) for i in a.drop_bins.split(",")]] = np.nan; x["d"] = d   # masked by the engine
     gy = gap_rank(x["z"], x["l"], x["dm"])
-    kw = dict(mass_quad=QUAD[0], K=QUAD[1], off_quad=QUAD[2], O=a.osplit, chunk=a.chunk, cscatter="gh6",
+    chunk = a.chunk or max(50, int(1000 * (8 * 2 * 6 * 4) / (a.mass_nodes * a.osplit * a.cnodes * a.binavg)))
+    kw = dict(mass_quad=QUAD[0], K=a.mass_nodes, off_quad=QUAD[2], O=a.osplit, chunk=chunk, cscatter=f"gh{a.cnodes}",
               snr_model=os.path.join(HERE, "wazp_snr_model.json"), gap_y=gy, binavg=a.binavg, rich_err=a.rich_err, hmf=a.hmf, cmodel=a.cmodel)
     ENG, names, tcov, lssp, intr = make_engine(x, a.cov, a.lss, a.intr, **kw); truth.update(tcov)
     if a.cmodel == "diemer":
@@ -181,7 +203,7 @@ def main():
     if a.start_from:
         prev = json.load(open(a.start_from)); prev = prev["best"] if "best" in prev else prev["params"]   # fit json or nautilus max-L json
         xs = np.clip(np.array([(prev.get(k, x0) - x0) / w for k, x0, w in zip(FREE, X0, SC)]), [b[0] for b in bnds], [b[1] for b in bnds])
-    P = len(FREE); h = 0.2; ncall = [0]; it = [0]
+    P = len(FREE); h = 0.2; ncall = [0]; it = [0]; fbest = [np.inf]
     print(f"N={ENG.N}, free {FREE}, fixed {FIXED}, start {a.start}; engine ready [{time.perf_counter() - t0:.0f}s]", flush=True)
     with mp.get_context("fork").Pool(min(a.ncpu, 2 * P + 1)) as pool:
         lb, ub = np.array([b_[0] for b_ in bnds]), np.array([b_[1] for b_ in bnds])
@@ -193,10 +215,29 @@ def main():
             up = [np.minimum(xx + h * np.eye(P)[j], ub) for j in range(P)]
             dn = [np.maximum(xx - h * np.eye(P)[j], lb) for j in range(P)]
             pts = [xx] + [q for j in range(P) for q in (up[j], dn[j])]
-            v = np.array(pool.map(nll, pts)); ncall[0] += len(pts)
-            g = np.array([(v[1 + 2 * j] - v[2 + 2 * j]) / (up[j][j] - dn[j][j]) for j in range(P)])
+            v = np.array(pool.map(nll_rec, pts)); ncall[0] += len(pts)
+            # Non-finite values (2026-12-18): a non-finite trial point is returned as the best finite value so far + 1000
+            # with zero gradient, so the line search shortens the step.  Returning inf (or 1e30) makes L-BFGS-B report
+            # "CONVERGENCE: RELATIVE REDUCTION OF F" at once: this ended 7 of 10 LSST-like fits after one iteration.  A
+            # non-finite stencil point is replaced by a one-sided difference on the finite side.  The likelihood is unchanged.
+            if not np.isfinite(v[0]):
+                print(f"WARNING: non-finite lnL at a trial point (recorded in {NFLOG}); returned as best + 1000 so the line search backs off", flush=True)
+                return fbest[0] + 1e3, np.zeros(P)
+            fbest[0] = min(fbest[0], v[0])
+            g = np.full(P, np.nan)
+            for j in range(P):
+                fu, fd, du, dd = v[1 + 2 * j], v[2 + 2 * j], up[j][j] - xx[j], xx[j] - dn[j][j]
+                if np.isfinite(fu) and np.isfinite(fd) and du + dd > 0:
+                    g[j] = (fu - fd) / (du + dd)
+                elif np.isfinite(fu) and du > 0:
+                    g[j] = (fu - v[0]) / du
+                elif np.isfinite(fd) and dd > 0:
+                    g[j] = (v[0] - fd) / dd
             if not np.all(np.isfinite(g)):
-                print(f"WARNING: non-finite gradient for {[FREE[j] for j in np.flatnonzero(~np.isfinite(g))]}", flush=True)
+                print(f"WARNING: no finite difference for {[FREE[j] for j in np.flatnonzero(~np.isfinite(g))]}: gradient set to 0", flush=True)
+                g = np.where(np.isfinite(g), g, 0.0)
+            elif not (np.all(np.isfinite(v))):
+                print(f"WARNING: one-sided differences for {[FREE[j] for j in range(P) if not (np.isfinite(v[1 + 2 * j]) and np.isfinite(v[2 + 2 * j]))]}", flush=True)
             return v[0], g
 
         def cb(xx):
@@ -222,7 +263,7 @@ def main():
             for si, sj in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
                 pts.append(xb + hh * (si * EYE[i] + sj * EYE[j]))
         print(f"L-BFGS-B ended ({r.message}); Hessian: {len(pts)} points [{time.perf_counter() - t0:.0f}s]", flush=True)
-        v = np.array(pool.map(nll, pts)); ncall[0] += len(pts)
+        v = np.array(pool.map(nll_rec, pts)); ncall[0] += len(pts)
     f0 = v[0]; H = np.zeros((P, P))
     for i in range(P):
         H[i, i] = (v[1 + 2 * i] + v[2 + 2 * i] - 2 * f0) / hh ** 2
@@ -262,7 +303,7 @@ def main():
                nit=int(r.nit), calls=ncall[0], seconds=time.perf_counter() - t0, lnL=float(-r.fun - ln_gauss_prior(best)), ln_post_max=float(-r.fun), max_abs_grad_scaled=float(np.max(np.abs(r.jac))),
                on_bound=[k for k, v_, b in zip(FREE, r.x, bnds) if min(abs(v_ - b[0]), abs(v_ - b[1])) < 1e-3],
                near_bound_no_error=[FREE[i] for i in range(Pf) if i not in inner], convergence=conv, lnZ_laplace=lnZ,
-               laplace_complete=bool(len(inner) == Pf), ln_B01_gamma_savage_dickey=sd, quad=QUAD, osplit=a.osplit, binavg=a.binavg, cscatter="gh6", rich_err=a.rich_err,
+               laplace_complete=bool(len(inner) == Pf), ln_B01_gamma_savage_dickey=sd, quad=[QUAD[0], a.mass_nodes, QUAD[2], a.osplit], osplit=a.osplit, binavg=a.binavg, cscatter=f"gh{a.cnodes}", rich_err=a.rich_err,
                start_from=a.start_from, start=a.start, dz_prior=a.dz_prior, hmf=a.hmf, cmodel=a.cmodel, drop_bins=a.drop_bins, start_seed=a.start_seed, priors={k: list(v) for k, v in PRIORS.items()},
                start_point={k: float(x0 + w * v) for k, x0, w, v in zip(FREE, X0, SC, xs)})
     json.dump(res, open(a.out, "w"), indent=1)

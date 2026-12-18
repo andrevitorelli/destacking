@@ -88,7 +88,7 @@ def factors(F, K):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("params"); ap.add_argument("out")
-    ap.add_argument("--real", default=os.path.join(OUT_Y6, "real", "real_y6_bnorm.npz"))
+    ap.add_argument("--real", default=os.path.join(OUT_Y6, "real", "real_y6_barea.npz"))
     ap.add_argument("--meas", default=os.path.join(OUT_Y6, "cov", "wazp"))
     ap.add_argument("--sample", default=os.path.join(OUT_Y6, "cov", "wazp_sample_y6.fits"))
     ap.add_argument("--cross", default=os.path.join(OUT_Y6, "cov", "cross", "cross_sn.npz"))
