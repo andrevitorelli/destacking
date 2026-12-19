@@ -18,11 +18,21 @@ per stencil point); then the Hessian by central differences at the optimum, also
 Also fits the real data (input without a truth: generic start, real-data m prior).  Variants for the systematic budget
 and extensions: --dz-prior SD (dz_src prior width), --hmf MODEL (colossus mass function), --drop-bins I,J (radial bins
 left out), --cmodel diemer (Diemer & Joyce 2019 c-M relation with a_0, b_0, c_alpha free instead of the power law).
+Segments (--chain, 2026-12-19): a fit longer than one job (LSST-like quadrature: ~2 h per iteration, ~30 h for the
+Hessian) runs as a chain of jobs.  Each segment resumes from OUT.iter (the last L-BFGS-B iterate; the quasi-Newton memory
+restarts), OUT.opt.json (optimiser finished: go straight to the Hessian) or OUT.hess.npz (Hessian points done so far).  A
+segment stops when its budget is spent (--fit-budget seconds, or FIT_DEADLINE [epoch s] minus FIT_MARGIN [s, default
+10800] from the environment, whichever is earlier): after an iteration, without starting the Hessian, or between rounds
+of Hessian points, and exits with code 99 so that the job script submits the next segment.  Optimiser, stencils and
+Hessian are those of a single-job fit (tested 2026-12-19: a chained fit reproduces the single-job best fit, errors and
+lnL).  A segment that resumes at the optimum can end with L-BFGS-B message "ABNORMAL" (the restarted line search finds
+no decrease); the Newton-step convergence check of the output decides.  "seconds" in the output is the last segment's.
 usage: python fit_sim_y6.py SIM_NPZ OUT_JSON [--ncpu 37] [--fix k=v,...] [--start truth|generic] [--cov full|shape]
-       [--lss JSON] [--intr NPZ] [--start-from JSON] [--fit-budget S] [--dz-prior SD] [--hmf MODEL] [--drop-bins I,J]
-       [--cmodel power|diemer]
+       [--lss JSON] [--intr NPZ] [--start-from JSON] [--fit-budget S] [--chain] [--dz-prior SD] [--hmf MODEL]
+       [--drop-bins I,J] [--cmodel power|diemer]
 """
 import argparse, json, os, sys, time
+from types import SimpleNamespace
 import multiprocessing as mp
 import numpy as np
 from scipy import optimize, stats
@@ -176,6 +186,8 @@ def main():
     ap.add_argument("--drop-bins", default="", help="comma-separated radial-bin indices to exclude (systematics test)")
     ap.add_argument("--fit-budget", type=float, default=None,
                     help="stop L-BFGS-B after this many seconds (then compute the Hessian), so a job cannot time out before writing")
+    ap.add_argument("--chain", action="store_true", help="segment mode: resume from OUT.iter / OUT.opt.json / OUT.hess.npz, "
+                    "stop at the segment budget without starting the Hessian, exit 99 for the next segment (module docstring)")
     a = ap.parse_args(); t0 = time.perf_counter()
     NFLOG = a.out + ".nonfinite.jsonl"
     x = NpzDict(np.load(a.sim)); truth = json.loads(str(x["truth"])) if "truth" in x.files else {}; set_priors(x)
@@ -204,6 +216,20 @@ def main():
         prev = json.load(open(a.start_from)); prev = prev["best"] if "best" in prev else prev["params"]   # fit json or nautilus max-L json
         xs = np.clip(np.array([(prev.get(k, x0) - x0) / w for k, x0, w in zip(FREE, X0, SC)]), [b[0] for b in bnds], [b[1] for b in bnds])
     P = len(FREE); h = 0.2; ncall = [0]; it = [0]; fbest = [np.inf]
+    start_scaled = xs.copy(); opt = None; budget = a.fit_budget
+    if a.chain:
+        if os.environ.get("FIT_DEADLINE"):
+            left = float(os.environ["FIT_DEADLINE"]) - time.time() - float(os.environ.get("FIT_MARGIN", 10800))
+            budget = left if budget is None else min(budget, left)
+        if os.path.exists(a.out + ".opt.json"):                 # optimiser finished in an earlier segment
+            opt = json.load(open(a.out + ".opt.json")); it[0], ncall[0] = opt["nit"], opt["calls"]
+            start_scaled = np.array(opt["start_scaled"])
+        elif os.path.exists(a.out + ".iter"):                   # resume L-BFGS-B from the last iterate
+            prev = json.load(open(a.out + ".iter")); it[0], ncall[0] = prev["iter"], prev["calls"]
+            xs = np.clip(np.array([(prev["best"].get(k, x0) - x0) / w for k, x0, w in zip(FREE, X0, SC)]), [b[0] for b in bnds], [b[1] for b in bnds])
+            start_scaled = np.array(prev.get("start_scaled", xs))
+        print(f"chain segment: {'Hessian' if opt else f'optimiser from iter {it[0]}'}, budget {budget if budget is None else round(budget)} s", flush=True)
+    stopped = [False]
     print(f"N={ENG.N}, free {FREE}, fixed {FIXED}, start {a.start}; engine ready [{time.perf_counter() - t0:.0f}s]", flush=True)
     with mp.get_context("fork").Pool(min(a.ncpu, 2 * P + 1)) as pool:
         lb, ub = np.array([b_[0] for b_ in bnds]), np.array([b_[1] for b_ in bnds])
@@ -243,12 +269,26 @@ def main():
         def cb(xx):
             it[0] += 1; th = theta(xx)
             print(f"iter {it[0]} calls {ncall[0]} t {time.perf_counter() - t0:.0f}s  " + " ".join(f"{k} {th[k]:+.4f}" for k in ("gamma_cm", "a", "b", "rho_dm")), flush=True)
-            json.dump(dict(best=th, iter=it[0], calls=ncall[0]), open(a.out + ".iter", "w"))   # restart point: --start-from OUT.iter
-            if a.fit_budget and time.perf_counter() - t0 > a.fit_budget:
-                print(f"fit budget {a.fit_budget:.0f}s reached: stopping L-BFGS-B at iter {it[0]}", flush=True)
+            json.dump(dict(best=th, iter=it[0], calls=ncall[0], start_scaled=start_scaled.tolist()), open(a.out + ".iter", "w"))   # restart point
+            if budget is not None and time.perf_counter() - t0 > budget:
+                print(f"fit budget {budget:.0f}s reached: stopping L-BFGS-B at iter {it[0]}", flush=True)
+                stopped[0] = True
                 raise StopIteration
 
-        r = optimize.minimize(fg, xs, jac=True, method="L-BFGS-B", bounds=bnds, callback=cb, options=dict(maxiter=400, ftol=1e-11, gtol=2e-3))
+        if opt is None:
+            it0 = it[0]
+            r = optimize.minimize(fg, xs, jac=True, method="L-BFGS-B", bounds=bnds, callback=cb, options=dict(maxiter=400, ftol=1e-11, gtol=2e-3))
+            if a.chain and stopped[0]:
+                print(f"SEGMENT_END optimiser at iter {it[0]} ({ncall[0]} calls) [{time.perf_counter() - t0:.0f}s]", flush=True)
+                sys.exit(99)
+            r = SimpleNamespace(x=np.asarray(r.x), fun=float(r.fun), jac=np.asarray(r.jac), message=str(r.message),
+                                success=bool(r.success), nit=it0 + int(r.nit))
+            if a.chain:
+                json.dump(dict(x=r.x.tolist(), fun=r.fun, jac=r.jac.tolist(), message=r.message, success=r.success, nit=r.nit,
+                               calls=ncall[0], start_scaled=start_scaled.tolist()), open(a.out + ".opt.json", "w"))
+        else:
+            r = SimpleNamespace(x=np.array(opt["x"]), fun=opt["fun"], jac=np.array(opt["jac"]), message=opt["message"],
+                                success=opt["success"], nit=opt["nit"])
         # Hessian (scaled parameters) by central differences at the optimum, over the parameters at least one step from
         # their bounds (a parameter on a bound has no Gaussian error; reported in near_bound_no_error with error NaN)
         hh = 0.5; xb = r.x
@@ -263,7 +303,26 @@ def main():
             for si, sj in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
                 pts.append(xb + hh * (si * EYE[i] + sj * EYE[j]))
         print(f"L-BFGS-B ended ({r.message}); Hessian: {len(pts)} points [{time.perf_counter() - t0:.0f}s]", flush=True)
-        v = np.array(pool.map(nll_rec, pts)); ncall[0] += len(pts)
+        if not a.chain:
+            v = np.array(pool.map(nll_rec, pts)); ncall[0] += len(pts)
+        else:                                                   # rounds of one point per worker, checkpointed
+            hf = a.out + ".hess.npz"; v = np.full(len(pts), np.nan); done = np.zeros(len(pts), bool)
+            if os.path.exists(hf):
+                hz = np.load(hf)
+                if len(hz["v"]) == len(pts) and np.allclose(hz["xb"], xb):
+                    v, done = hz["v"].copy(), hz["done"].copy()
+            nw = min(a.ncpu, 2 * Pf + 1); ndone0 = int(done.sum()); tround = 0.0
+            print(f"Hessian: {ndone0} of {len(pts)} points from the checkpoint", flush=True)
+            while not done.all():
+                el = time.perf_counter() - t0
+                if budget is not None and done.sum() > ndone0 and el + 1.2 * tround > budget:
+                    print(f"SEGMENT_END Hessian at {int(done.sum())}/{len(pts)} points [{el:.0f}s]", flush=True)
+                    sys.exit(99)
+                todo = np.flatnonzero(~done)[:nw]; ts = time.perf_counter()
+                v[todo] = pool.map(nll_rec, [pts[i] for i in todo]); done[todo] = True; ncall[0] += len(todo)
+                tround = time.perf_counter() - ts
+                np.savez(hf + ".tmp.npz", xb=xb, v=v, done=done); os.replace(hf + ".tmp.npz", hf)
+                print(f"  Hessian {int(done.sum())}/{len(pts)} points, round {tround:.0f}s", flush=True)
     f0 = v[0]; H = np.zeros((P, P))
     for i in range(P):
         H[i, i] = (v[1 + 2 * i] + v[2 + 2 * i] - 2 * f0) / hh ** 2
@@ -305,7 +364,7 @@ def main():
                near_bound_no_error=[FREE[i] for i in range(Pf) if i not in inner], convergence=conv, lnZ_laplace=lnZ,
                laplace_complete=bool(len(inner) == Pf), ln_B01_gamma_savage_dickey=sd, quad=[QUAD[0], a.mass_nodes, QUAD[2], a.osplit], osplit=a.osplit, binavg=a.binavg, cscatter=f"gh{a.cnodes}", rich_err=a.rich_err,
                start_from=a.start_from, start=a.start, dz_prior=a.dz_prior, hmf=a.hmf, cmodel=a.cmodel, drop_bins=a.drop_bins, start_seed=a.start_seed, priors={k: list(v) for k, v in PRIORS.items()},
-               start_point={k: float(x0 + w * v) for k, x0, w, v in zip(FREE, X0, SC, xs)})
+               start_point={k: float(x0 + w * v) for k, x0, w, v in zip(FREE, X0, SC, start_scaled)}, chain=a.chain)
     json.dump(res, open(a.out, "w"), indent=1)
     print("  ".join(f"{k} {best[k]:+.4f}±{e:.4f} (truth {truth.get(k, np.nan):+.4f})" for k, e in zip(FREE, err)), flush=True)
     print(f"convergence: max Newton step {conv.get('max_abs_newton_step_over_sigma', float('nan')):.3f} sigma, lnL to peak "
