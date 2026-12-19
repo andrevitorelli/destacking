@@ -18,3 +18,4 @@ scripts/gamma_scan_outputs/
 !paper_1_1/revision/*.json
 !paper_1_1/revision/site_env.example.sh
 paper_1_1/revision/slurm_logs
+!tests/data/*.json

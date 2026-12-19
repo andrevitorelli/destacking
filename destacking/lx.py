@@ -39,15 +39,22 @@ def set_cosmology(H0=H0_DEFAULT, Om0=OM0_DEFAULT, sigma8=0.81, ns=0.965, Ob0=0.0
     import xlensing.model as xm
     from colossus.cosmology import cosmology as ccos
 
-    if _STATE["H0"] == H0 and _STATE["Om0"] == Om0:
+    name = f"flat_{H0:g}_{Om0:g}"
+    try:
+        cur = ccos.getCurrent().name
+    except Exception:                                       # colossus raises when no cosmology is set
+        cur = None
+    # Skip only if colossus and xlensing still hold this cosmology: other code (destacking.relations, destacking.model)
+    # sets colossus to planck18 globally, and trusting _STATE alone then left the halo mass function in planck18 while
+    # xlensing stayed flat (found 2026-12-19 by test order in the test suite; the paper 1.1 scripts never mix them).
+    if _STATE["H0"] == H0 and _STATE["Om0"] == Om0 and cur == name and xc.cosmology is _STATE.get("astropy"):
         return xc.cosmology
     xc.cosmology = FlatLambdaCDM(H0=H0, Om0=Om0)
     xc.h, xc.OmegaM, xc.OmegaK = H0 / 100.0, Om0, 0.0
     importlib.reload(xm)   # growth factor, sigma(R), rho_c0 and the two-halo tables are built at import time
-    name = f"flat_{H0:g}_{Om0:g}"
     ccos.addCosmology(name, {"flat": True, "H0": H0, "Om0": Om0, "Ob0": Ob0, "sigma8": sigma8, "ns": ns})
     ccos.setCosmology(name)
-    _STATE.update(H0=H0, Om0=Om0, c_interp=None)
+    _STATE.update(H0=H0, Om0=Om0, c_interp=None, astropy=xc.cosmology)
     return xc.cosmology
 
 
@@ -61,7 +68,7 @@ def restore_default_cosmology():
     xc.h, xc.OmegaM, xc.OmegaK = Planck18.h, Planck18.Om0, Planck18.Ok0
     importlib.reload(xm)
     ccos.setCosmology("planck18")
-    _STATE.update(H0=None, Om0=None, c_interp=None)
+    _STATE.update(H0=None, Om0=None, c_interp=None, astropy=None)
 
 
 def efunc(z):
